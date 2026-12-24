@@ -1,0 +1,33 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.wellvil.musicdeckwidget'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.wellvil.musicdeckwidget"
+        minSdk 26
+        targetSdk 34
+        versionCode 12
+        versionName "0.4.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+        debug {
+            // 実機テスト用: 天気ウィジェットと同じ debug 署名で署名される
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // 依存ライブラリなし (標準APIのみ)
+}

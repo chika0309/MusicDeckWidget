@@ -1,0 +1,8 @@
+*.apk
+*.idsig
+*.keystore
+*.keystore.preserve
+*-src.zip
+build-manual/
+app/build/
+.gradle/

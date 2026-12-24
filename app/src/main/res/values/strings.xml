@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MusicDeck Widget</string>
+    <string name="widget_label_wide">MusicDeck Widget ワイド</string>
+    <string name="widget_label_compact">MusicDeck Widget コンパクト</string>
+    <string name="widget_desc_wide">再生中の曲とジャケット・操作ボタン・4×2 (by wellvil)</string>
+    <string name="widget_desc_compact">曲名と再生/次へだけを1行で・4×1 (by wellvil)</string>
+    <string name="listener_label">MusicDeck Widget (メディア連携)</string>
+</resources>

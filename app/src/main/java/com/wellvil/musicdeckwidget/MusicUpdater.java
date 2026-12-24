@@ -1,0 +1,147 @@
+package com.wellvil.musicdeckwidget;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.widget.RemoteViews;
+
+/**
+ * ウィジェット (ワイド/コンパクト) の描画。
+ * 曲の切り替わり・再生状態の変化のたびに MediaHub から呼ばれ即時再描画する。
+ */
+public final class MusicUpdater {
+
+    /** ウィジェット用ジャケットの最大サイズ (RemoteViews のメモリ制限対策)。 */
+    private static final int ART_MAX_PX = 256;
+
+    private MusicUpdater() {
+    }
+
+    public static void updateAll(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        MediaHub.Snapshot s = MediaHub.snapshot(app);
+        AppWidgetManager mgr = AppWidgetManager.getInstance(app);
+        renderKind(app, mgr, WideWidgetProvider.class, R.layout.widget_layout_wide, true, s);
+        renderKind(app, mgr, CompactWidgetProvider.class, R.layout.widget_layout_compact, false, s);
+    }
+
+    private static void renderKind(Context ctx, AppWidgetManager mgr,
+                                   Class<?> providerClass, int layoutId, boolean wide,
+                                   MediaHub.Snapshot s) {
+        int[] ids = mgr.getAppWidgetIds(new ComponentName(ctx, providerClass));
+        if (ids == null || ids.length == 0) return;
+        RemoteViews views = buildViews(ctx, layoutId, wide, s);
+        for (int id : ids) {
+            mgr.updateAppWidget(id, views);
+        }
+    }
+
+    private static RemoteViews buildViews(Context ctx, int layoutId, boolean wide,
+                                          MediaHub.Snapshot s) {
+        RemoteViews v = new RemoteViews(ctx.getPackageName(), layoutId);
+
+        // 本体タップはアプリ画面を開く
+        Intent openApp = new Intent(ctx, MainActivity.class)
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        v.setOnClickPendingIntent(R.id.widget_root,
+                PendingIntent.getActivity(ctx, 0, openApp, pendingFlags()));
+
+        Bitmap art = MediaHub.shrink(s.art, ART_MAX_PX);
+        if (art != null) {
+            v.setImageViewBitmap(R.id.img_art, art);
+        } else {
+            v.setImageViewResource(R.id.img_art, R.drawable.ic_art_placeholder);
+        }
+
+        if (s.hasSession) {
+            String title = s.title.isEmpty() ? "(曲名なし)" : s.title;
+            v.setTextViewText(R.id.tv_title, title);
+            if (wide) {
+                v.setTextViewText(R.id.tv_artist,
+                        s.artist.isEmpty() ? "" : s.artist);
+                v.setTextViewText(R.id.tv_source,
+                        s.sourceLabel.isEmpty() ? "" : "♪ " + s.sourceLabel);
+                // 歌詞: 同期歌詞がある場合は現在の行を1行表示する (v0.3.0)
+                // v0.3.2: 歌詞機能が ON でセッションがある時は、間奏などで現在の行が
+                // 空の瞬間も行エリアを消さず、空文字列のまま1行分の高さを確保する。
+                // 歌詞が無い曲・取得失敗の時も同じ高さにし、ボタン位置が動かないようにする。
+                // OFF の時だけ従来どおり詰める (GONE)。
+                if (MusicSettings.isLyricsEnabled(ctx)) {
+                    String lyricLine = null;
+                    if (LyricsManager.getState() == LyricsManager.STATE_SYNCED) {
+                        // 歌詞が現在の曲のものかを確認してから表示する
+                        String key = LyricsCache.keyOf(s.title, s.artist);
+                        if (key.equals(LyricsManager.getCurrentKey())) {
+                            lyricLine = LyricsManager.currentLineText(s.positionMs);
+                        }
+                    }
+                    v.setTextViewText(R.id.tv_lyrics,
+                            (lyricLine != null && !lyricLine.isEmpty())
+                                    ? "♪ " + lyricLine : "");
+                    v.setViewVisibility(R.id.tv_lyrics, android.view.View.VISIBLE);
+                } else {
+                    v.setTextViewText(R.id.tv_lyrics, "");
+                    v.setViewVisibility(R.id.tv_lyrics, android.view.View.GONE);
+                }
+            }
+            int btnColor = Color.WHITE;
+            v.setTextColor(R.id.btn_play, btnColor);
+            v.setTextViewText(R.id.btn_play, s.isPlaying() ? "⏸" : "▶");
+            if (wide) {
+                v.setTextColor(R.id.btn_prev, btnColor);
+                v.setTextColor(R.id.btn_next, btnColor);
+            } else {
+                v.setTextColor(R.id.btn_next, btnColor);
+            }
+        } else {
+            // セッションが無い時。既定アプリが指定されていれば
+            // 再生ボタンで「起動して再生」できることを案内し、ボタンを有効見た目にする
+            String defPkg = MusicSettings.getDefaultPkg(ctx);
+            boolean canLaunch = !defPkg.isEmpty();
+            String defLabel = canLaunch ? MediaHub.labelFor(ctx, defPkg) : "";
+            int disabled = Color.parseColor("#6E6191");
+            if (wide) {
+                v.setTextViewText(R.id.tv_title, "再生中の曲がありません");
+                v.setTextViewText(R.id.tv_artist, canLaunch
+                        ? "▶で " + defLabel + " を起動して再生"
+                        : "Spotify等で再生を始めてください");
+                v.setTextViewText(R.id.tv_source, "");
+                v.setTextViewText(R.id.tv_lyrics, "");
+                v.setViewVisibility(R.id.tv_lyrics, android.view.View.GONE);
+                v.setTextColor(R.id.btn_play, canLaunch ? Color.WHITE : disabled);
+                v.setTextViewText(R.id.btn_play, "▶");
+                v.setTextColor(R.id.btn_prev, disabled);
+                v.setTextColor(R.id.btn_next, disabled);
+            } else {
+                v.setTextViewText(R.id.tv_title, canLaunch
+                        ? "▶で " + defLabel + " を起動して再生"
+                        : "再生中の曲がありません");
+                v.setTextColor(R.id.btn_play, canLaunch ? Color.WHITE : disabled);
+                v.setTextViewText(R.id.btn_play, "▶");
+                v.setTextColor(R.id.btn_next, disabled);
+            }
+        }
+
+        // 操作ボタン
+        v.setOnClickPendingIntent(R.id.btn_play, controlIntent(ctx, ControlReceiver.ACTION_PLAY_PAUSE, 1));
+        v.setOnClickPendingIntent(R.id.btn_next, controlIntent(ctx, ControlReceiver.ACTION_NEXT, 2));
+        if (wide) {
+            v.setOnClickPendingIntent(R.id.btn_prev, controlIntent(ctx, ControlReceiver.ACTION_PREV, 3));
+        }
+        return v;
+    }
+
+    private static PendingIntent controlIntent(Context ctx, String action, int requestCode) {
+        Intent i = new Intent(ctx, ControlReceiver.class).setAction(action);
+        return PendingIntent.getBroadcast(ctx, requestCode, i, pendingFlags());
+    }
+
+    private static int pendingFlags() {
+        return PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+    }
+}

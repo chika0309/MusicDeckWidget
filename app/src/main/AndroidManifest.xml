@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 起動時の自動再開 (BOOT_COMPLETED 受信) と、その保険通知のために追加 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- v0.3.0: 歌詞取得 (LRCLIB) のためにインターネット権限を追加。
+         これが本アプリで初めてのインターネット権限で、用途は歌詞の取得のみ。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- v0.2.1: Android 11 以降のパッケージ可視性対策。
+         対象アプリだけを宣言し、この範囲でのみ
+         getLaunchIntentForPackage / getApplicationInfo 等が正しく動くようにする。
+         QUERY_ALL_PACKAGES のような広い照会は使わない。
+         v0.3.2: 対象リスト (MusicSettings.KNOWN_MUSIC_PKGS) の全12件に広げた。
+         これまでは候補3件しか宣言が無く、Apple Music などでは起動可否判定や
+         アプリ名解決が正しく動かなかった。 -->
+    <queries>
+        <package android:name="com.spotify.music" />
+        <package android:name="com.amazon.mp3" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.apple.android.music" />
+        <package android:name="com.maxmpz.audioplayer" />
+        <package android:name="jp.co.cyberagent.awa" />
+        <package android:name="jp.linecorp.linmusic" />
+        <package android:name="jp.co.rakuten.music" />
+        <package android:name="deezer.android.app" />
+        <package android:name="com.aspiro.tidal" />
+        <package android:name="com.soundcloud.android" />
+        <package android:name="jp.radiko.Player" />
+    </queries>
+
+    <application
+        android:allowBackup="true"
+        android:label="@string/app_name"
+        android:icon="@drawable/ic_launcher_music"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 他アプリのメディアセッションへ接続するための通知リスナー -->
+        <service
+            android:name=".MediaListenerService"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- 起動時の自動再開 (電源入れ直し対策) -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ウィジェットの操作ボタン (⏮ ▶/⏸ ⏭) を受けるレシーバー -->
+        <receiver
+            android:name=".ControlReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.wellvil.musicdeckwidget.ACTION_PLAY_PAUSE" />
+                <action android:name="com.wellvil.musicdeckwidget.ACTION_NEXT" />
+                <action android:name="com.wellvil.musicdeckwidget.ACTION_PREV" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".WideWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label_wide">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_wide" />
+        </receiver>
+
+        <receiver
+            android:name=".CompactWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_label_compact">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_compact" />
+        </receiver>
+
+    </application>
+</manifest>

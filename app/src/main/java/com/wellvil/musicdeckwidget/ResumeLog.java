@@ -1,0 +1,234 @@
+package com.wellvil.musicdeckwidget;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+/**
+ * 起動時自動再開の診断ログ (v0.3.2)。
+ * 再開の試行ごとに「どこで何が起きたか」を端末内 (SharedPreferences) に
+ * 直近 {@link #MAX_ENTRIES} 件まで記録し、アプリ画面の「再開ログ」で読めるようにする。
+ * 再開に失敗した時に、推測ではなく記録から原因を切り分けるためのもの。
+ * 記録するだけで、再開ロジック自体には一切関与しない。
+ */
+public final class ResumeLog {
+
+    /** 経路: 端末の起動完了 (BootReceiver)。 */
+    public static final String ROUTE_BOOT = "boot";
+    /** 経路: 通知リスナー接続時の保留消費 (MediaListenerService)。 */
+    public static final String ROUTE_LISTENER = "listener";
+    /** 経路: 「タップで音楽を再開」通知のタップ (MainActivity)。 */
+    public static final String ROUTE_NOTIFICATION = "notification";
+    /** 経路: アプリを開いた時 (MainActivity、v0.3.3)。裏側の再開が届かなかった場合に、
+     *  保留マーカーが残っていればフォアグラウンドから試みた試行。 */
+    public static final String ROUTE_APP_OPEN = "app_open";
+
+    /** アプリ起動の結果: まだ起動していない (既存セッションで完結した場合など)。 */
+    public static final String LAUNCH_NONE = "none";
+    /** アプリ起動の結果: 起動インテントを例外なく送れた
+     *  (実際に前面に出た保証はない。表示文言は launchLabel 参照、v0.3.3)。 */
+    public static final String LAUNCH_OK = "ok";
+    /** アプリ起動の結果: 起動インテントが無かった (未インストール扱い等)。 */
+    public static final String LAUNCH_NO_INTENT = "no_intent";
+    /** アプリ起動の結果: 起動時に例外が出た。 */
+    public static final String LAUNCH_EXCEPTION = "exception";
+
+    private static final String PREFS = "resume_log";
+    private static final String KEY_ENTRIES = "entries";
+    private static final int MAX_ENTRIES = 10;
+
+    private ResumeLog() {
+    }
+
+    /** 1回分の再開試行の記録。経路側で作り、LaunchPlayHelper が中身を埋めて保存する。 */
+    public static final class Attempt {
+        public final long startedAtMs;
+        public final String route;
+        // 試行開始時点の保存状態 (MusicSettings の「最後の再生状態」)
+        public final boolean hasSavedState;
+        public final boolean savedPlaying;
+        public final String savedPkg;
+        public final long savedAgeSec;
+        // 保険通知の許可状態 (試行開始時点)
+        public final boolean notifPermitted;
+
+        public String targetPkg = "";
+        public String launchResult = LAUNCH_NONE;
+        public boolean sessionFound = false;
+        public long sessionFoundSec = -1;
+        public boolean playSent = false;
+        public boolean notified = false;
+        public String result = "";
+
+        private Attempt(Context ctx, String route) {
+            this.startedAtMs = System.currentTimeMillis();
+            this.route = route;
+            long savedAt = MusicSettings.getLastSavedAt(ctx);
+            this.hasSavedState = savedAt > 0;
+            this.savedPlaying = MusicSettings.wasLastPlaying(ctx);
+            this.savedPkg = MusicSettings.getLastPkg(ctx);
+            this.savedAgeSec = hasSavedState
+                    ? Math.max(0, (startedAtMs - savedAt) / 1000) : -1;
+            this.notifPermitted = ResumeNotifier.isPermissionGranted(ctx);
+        }
+    }
+
+    /** 試行の記録を開始する (保存状態などのスナップショットを取る)。 */
+    public static Attempt beginAttempt(Context ctx, String route) {
+        return new Attempt(ctx.getApplicationContext(), route);
+    }
+
+    /** 試行が完了したので記録を保存する。 */
+    public static void save(Context ctx, Attempt a) {
+        if (ctx == null || a == null) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("t", a.startedAtMs);
+            o.put("route", a.route);
+            o.put("hasSaved", a.hasSavedState);
+            o.put("savedPlaying", a.savedPlaying);
+            o.put("savedPkg", a.savedPkg == null ? "" : a.savedPkg);
+            o.put("savedAgeSec", a.savedAgeSec);
+            o.put("targetPkg", a.targetPkg == null ? "" : a.targetPkg);
+            o.put("launch", a.launchResult);
+            o.put("found", a.sessionFound);
+            o.put("foundSec", a.sessionFoundSec);
+            o.put("play", a.playSent);
+            o.put("notified", a.notified);
+            o.put("notifPerm", a.notifPermitted);
+            o.put("result", a.result == null ? "" : a.result);
+
+            SharedPreferences p = prefs(ctx);
+            JSONArray arr = loadArray(p);
+            JSONArray next = new JSONArray();
+            next.put(o);
+            for (int i = 0; i < arr.length() && next.length() < MAX_ENTRIES; i++) {
+                next.put(arr.get(i));
+            }
+            p.edit().putString(KEY_ENTRIES, next.toString()).apply();
+        } catch (JSONException | RuntimeException ignored) {
+            // ログが書けなくても再開処理には影響させない
+        }
+    }
+
+    /**
+     * 試行そのものが行われなかった (見送り) 場合の記録。
+     * BootReceiver で保存状態のチェックに引っかかった場合などに使う。
+     */
+    public static void recordSkip(Context ctx, String route, String targetPkg, String reason) {
+        Attempt a = beginAttempt(ctx, route);
+        a.targetPkg = targetPkg == null ? "" : targetPkg;
+        a.result = "見送り: " + reason;
+        save(ctx, a);
+    }
+
+    /** 保存済みの記録を新しい順にテキスト化する (アプリ画面表示用)。 */
+    public static String formatForDisplay(Context ctx) {
+        JSONArray arr = loadArray(prefs(ctx));
+        if (arr.length() == 0) return "まだ記録がありません。";
+        StringBuilder sb = new StringBuilder();
+        SimpleDateFormat fmt = new SimpleDateFormat("M/d HH:mm:ss", Locale.JAPAN);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            if (i > 0) sb.append("\n");
+            sb.append("―――\n");
+            sb.append(fmt.format(new Date(o.optLong("t", 0))));
+            sb.append("　").append(routeLabel(o.optString("route", ""))).append("\n");
+            sb.append("結果: ").append(o.optString("result", "")).append("\n");
+
+            // 保存状態
+            if (!o.optBoolean("hasSaved", false)) {
+                sb.append("保存状態: 記録なし\n");
+            } else {
+                sb.append("保存状態: ");
+                sb.append(o.optBoolean("savedPlaying", false)
+                        ? "再生中だった" : "一時停止で終わっていた");
+                String sp = o.optString("savedPkg", "");
+                if (!sp.isEmpty()) {
+                    sb.append(" (").append(MediaHub.labelFor(ctx, sp)).append(")");
+                }
+                long age = o.optLong("savedAgeSec", -1);
+                if (age >= 0) {
+                    sb.append("、保存から ").append(formatDuration(age));
+                }
+                sb.append("\n");
+            }
+
+            String target = o.optString("targetPkg", "");
+            sb.append("再開先: ");
+            sb.append(target.isEmpty() ? "(決まらなかった)" : MediaHub.labelFor(ctx, target));
+            sb.append("\n");
+
+            sb.append("アプリ起動: ").append(launchLabel(o.optString("launch", LAUNCH_NONE)));
+            sb.append(" ／ セッション: ");
+            if (o.optBoolean("found", false)) {
+                long sec = o.optLong("foundSec", -1);
+                sb.append("見つかった");
+                if (sec >= 0) sb.append(" (約").append(sec).append("秒)");
+            } else {
+                sb.append("見つからなかった");
+            }
+            sb.append("\n");
+            sb.append("再生送信: ").append(o.optBoolean("play", false) ? "送った" : "していない");
+            sb.append("\n");
+            sb.append("保険通知: ");
+            if (o.optBoolean("notified", false)) {
+                sb.append("出した");
+            } else if (!o.optBoolean("notifPerm", false)) {
+                sb.append("出していない (通知の許可がありません)");
+            } else {
+                sb.append("出していない");
+            }
+            sb.append("\n");
+        }
+        return sb.toString();
+    }
+
+    private static String routeLabel(String route) {
+        if (ROUTE_BOOT.equals(route)) return "端末の起動時";
+        if (ROUTE_LISTENER.equals(route)) return "アプリの接続時";
+        if (ROUTE_NOTIFICATION.equals(route)) return "通知タップ";
+        if (ROUTE_APP_OPEN.equals(route)) return "アプリを開いた時";
+        return route;
+    }
+
+    private static String launchLabel(String launch) {
+        // v0.3.3: 「起動した」と断定しない。startActivity が例外なく送れただけで、
+        // 実際に相手アプリが前面に出た (セッションを作った) 保証はないため。
+        // 成否の判断材料は「セッション」の項目と併せて読む。
+        if (LAUNCH_OK.equals(launch)) return "起動を試みた (エラーなし)";
+        if (LAUNCH_NO_INTENT.equals(launch)) return "起動できなかった (起動方法が見つからない)";
+        if (LAUNCH_EXCEPTION.equals(launch)) return "起動できなかった (エラー)";
+        return "起動していない (既存のセッションを使用)";
+    }
+
+    private static String formatDuration(long sec) {
+        if (sec < 60) return sec + "秒後";
+        if (sec < 3600) return (sec / 60) + "分後";
+        long h = sec / 3600;
+        long m = (sec % 3600) / 60;
+        return m > 0 ? h + "時間" + m + "分後" : h + "時間後";
+    }
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static JSONArray loadArray(SharedPreferences p) {
+        String raw = p.getString(KEY_ENTRIES, "");
+        if (raw == null || raw.isEmpty()) return new JSONArray();
+        try {
+            return new JSONArray(raw);
+        } catch (JSONException e) {
+            return new JSONArray();
+        }
+    }
+}
