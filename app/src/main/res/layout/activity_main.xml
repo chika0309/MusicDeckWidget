@@ -192,6 +192,42 @@
                 android:textSize="11sp" />
 
             <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="ワイド表示のパターン"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+
+            <RadioGroup
+                android:id="@+id/rg_wide_layout"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <RadioButton
+                    android:id="@+id/rb_wide_std"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="#FFFFFF"
+                    android:text="標準" />
+                <RadioButton
+                    android:id="@+id/rb_wide_overlay"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="16dp"
+                    android:textColor="#FFFFFF"
+                    android:text="オーバーラップ" />
+            </RadioGroup>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="オーバーラップは、ジャケ写を大きく表示して操作ボタンをジャケ写の下部に重ね、歌詞を2行（現在行＋次の行）表示します。ワイド (4x2) ウィジェットだけに適用されます。"
+                android:textColor="#E4D9F5"
+                android:textSize="11sp" />
+
+            <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"

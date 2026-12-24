@@ -39,6 +39,7 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
     private Switch swInterruptResume;
     private Switch swOtherApps;
     private Switch swLyrics;
+    private android.widget.RadioGroup rgWideLayout;
     private Button btnLyricsOffsetMinus;
     private Button btnLyricsOffsetPlus;
     private TextView tvLyricsOffsetValue;
@@ -97,6 +98,7 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         swInterruptResume = findViewById(R.id.sw_interrupt_resume);
         swOtherApps = findViewById(R.id.sw_other_apps);
         swLyrics = findViewById(R.id.sw_lyrics);
+        rgWideLayout = findViewById(R.id.rg_wide_layout);
         btnLyricsOffsetMinus = findViewById(R.id.btn_lyrics_offset_minus);
         btnLyricsOffsetPlus = findViewById(R.id.btn_lyrics_offset_plus);
         tvLyricsOffsetValue = findViewById(R.id.tv_lyrics_offset_value);
@@ -248,6 +250,13 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
             MusicSettings.setLyricsEnabled(this, isChecked);
             LyricsManager.onSettingsChanged(this);
             refreshLyrics();
+        });
+        // ワイド表示のパターン (v0.4.1): レイアウト自体が変わるので即再描画する
+        rgWideLayout.check(MusicSettings.getWideLayout(this) == 1
+                ? R.id.rb_wide_overlay : R.id.rb_wide_std);
+        rgWideLayout.setOnCheckedChangeListener((group, checkedId) -> {
+            MusicSettings.setWideLayout(this, checkedId == R.id.rb_wide_overlay ? 1 : 0);
+            MusicUpdater.updateAll(this);
         });
 
         // 歌詞のタイミング調整 (v0.3.2): −/+ で 0.5秒ずつ、-5.0〜+5.0秒

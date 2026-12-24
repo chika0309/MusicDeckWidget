@@ -1,4 +1,16 @@
-# MusicDeck Widget v0.4.0
+# MusicDeck Widget v0.4.1
+
+## v0.4.1 の変更点 (ワイド表示「オーバーラップ」パターン)
+
+- ワイド (4×2) の表示パターンを設定で選べるようにした
+  (`MusicSettings.wide_layout`、0=標準 / 1=オーバーラップ、既定は標準)。
+- オーバーラップ (`widget_layout_wide_overlay.xml`): ジャケ写を大きく
+  (高さいっぱい・幅 124dp) し、⏮▶⏭ をジャケ写下部の半透明帯に重ねる。
+  右側は歌詞2行表示 (現在行 13sp ＋ 次の行 12sp・薄色) で、
+  フォントも標準 (11sp) より大きくした。
+- `LyricsManager.nextLineText()` を追加 (現在行の次の行を返す)。
+- MusicUpdater はパターンを見てワイドのレイアウトを切り替え、
+  `tv_lyrics_next` はオーバーラップの時だけ触る (標準レイアウトに無いため)。
 
 ## v0.4.0 の変更点 (改名)
 
@@ -343,7 +355,7 @@ Gradle デーモンが使えない環境向けに手動パイプラインを用�
 
 ```bash
 ./build-manual.sh   # aapt2 -> javac -> d8 -> zipalign -> apksigner
-# 成果物: MusicDeckWidget-v0.4.0.apk (署名鍵は build-manual/debug.keystore に保持)
+# 成果物: MusicDeckWidget-v0.4.1.apk (署名鍵は build-manual/debug.keystore に保持)
 ```
 
 ## v0.3.6 の変更点 (一時停止保存の猶予と、起動直後の上書き救済)

@@ -31,6 +31,7 @@ public final class MusicSettings {
     private static final String KEY_INTERRUPT_RESUME = "interrupt_resume";
     private static final String KEY_INCLUDE_OTHER_APPS = "include_other_apps";
     private static final String KEY_LYRICS_ENABLED = "lyrics_enabled";
+    private static final String KEY_WIDE_LAYOUT = "wide_layout";   // 0=標準 1=オーバーラップ (v0.4.1)
     private static final String KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms";
     private static final String KEY_LAST_PLAYING = "last_playing";
     private static final String KEY_LAST_PKG = "last_pkg";
@@ -142,6 +143,22 @@ public final class MusicSettings {
 
     public static void setLyricsEnabled(Context ctx, boolean enabled) {
         prefs(ctx).edit().putBoolean(KEY_LYRICS_ENABLED, enabled).apply();
+    }
+
+    // ---- ワイド表示のパターン (v0.4.1) ----
+
+    /**
+     * ワイド (4x2) ウィジェットの表示パターン。
+     * 0=標準 (ジャケ写の右にボタン列)、1=オーバーラップ
+     * (ジャケ写を大きくし、ボタンをジャケ写の下部に重ね、歌詞を2行表示)。
+     */
+    public static int getWideLayout(Context ctx) {
+        int v = prefs(ctx).getInt(KEY_WIDE_LAYOUT, 0);
+        return (v == 1) ? 1 : 0;
+    }
+
+    public static void setWideLayout(Context ctx, int layout) {
+        prefs(ctx).edit().putInt(KEY_WIDE_LAYOUT, layout == 1 ? 1 : 0).apply();
     }
 
     // ---- 歌詞のタイミング調整 (v0.3.2) ----

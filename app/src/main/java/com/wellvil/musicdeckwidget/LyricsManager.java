@@ -162,6 +162,15 @@ public final class LyricsManager {
         return lines.get(idx).text;
     }
 
+    /** 次の行のテキスト (オーバーラップ表示の歌詞2行目用、v0.4.1)。無ければ null。 */
+    public static synchronized String nextLineText(long positionMs) {
+        if (state != STATE_SYNCED || lines.isEmpty()) return null;
+        int idx = currentLineIndex(positionMs);
+        int cur = Math.max(idx, 0); // 歌い出し前は1行目が現在行扱い
+        int next = cur + 1;
+        return next < lines.size() ? lines.get(next).text : null;
+    }
+
     // ---- 曲の変化への追随 ----
 
     /**

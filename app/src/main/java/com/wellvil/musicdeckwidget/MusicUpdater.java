@@ -26,23 +26,26 @@ public final class MusicUpdater {
         Context app = ctx.getApplicationContext();
         MediaHub.Snapshot s = MediaHub.snapshot(app);
         AppWidgetManager mgr = AppWidgetManager.getInstance(app);
-        renderKind(app, mgr, WideWidgetProvider.class, R.layout.widget_layout_wide, true, s);
-        renderKind(app, mgr, CompactWidgetProvider.class, R.layout.widget_layout_compact, false, s);
+        // ワイド表示のパターン (v0.4.1): 0=標準 / 1=オーバーラップ
+        boolean overlay = MusicSettings.getWideLayout(app) == 1;
+        int wideLayout = overlay ? R.layout.widget_layout_wide_overlay : R.layout.widget_layout_wide;
+        renderKind(app, mgr, WideWidgetProvider.class, wideLayout, true, overlay, s);
+        renderKind(app, mgr, CompactWidgetProvider.class, R.layout.widget_layout_compact, false, false, s);
     }
 
     private static void renderKind(Context ctx, AppWidgetManager mgr,
                                    Class<?> providerClass, int layoutId, boolean wide,
-                                   MediaHub.Snapshot s) {
+                                   boolean overlay, MediaHub.Snapshot s) {
         int[] ids = mgr.getAppWidgetIds(new ComponentName(ctx, providerClass));
         if (ids == null || ids.length == 0) return;
-        RemoteViews views = buildViews(ctx, layoutId, wide, s);
+        RemoteViews views = buildViews(ctx, layoutId, wide, overlay, s);
         for (int id : ids) {
             mgr.updateAppWidget(id, views);
         }
     }
 
     private static RemoteViews buildViews(Context ctx, int layoutId, boolean wide,
-                                          MediaHub.Snapshot s) {
+                                          boolean overlay, MediaHub.Snapshot s) {
         RemoteViews v = new RemoteViews(ctx.getPackageName(), layoutId);
 
         // 本体タップはアプリ画面を開く
@@ -73,20 +76,34 @@ public final class MusicUpdater {
                 // OFF の時だけ従来どおり詰める (GONE)。
                 if (MusicSettings.isLyricsEnabled(ctx)) {
                     String lyricLine = null;
+                    String nextLine = null;
                     if (LyricsManager.getState() == LyricsManager.STATE_SYNCED) {
                         // 歌詞が現在の曲のものかを確認してから表示する
                         String key = LyricsCache.keyOf(s.title, s.artist);
                         if (key.equals(LyricsManager.getCurrentKey())) {
                             lyricLine = LyricsManager.currentLineText(s.positionMs);
+                            if (overlay) {
+                                nextLine = LyricsManager.nextLineText(s.positionMs);
+                            }
                         }
                     }
                     v.setTextViewText(R.id.tv_lyrics,
                             (lyricLine != null && !lyricLine.isEmpty())
                                     ? "♪ " + lyricLine : "");
                     v.setViewVisibility(R.id.tv_lyrics, android.view.View.VISIBLE);
+                    if (overlay) {
+                        // 2行目: 次の行 (無ければ空のまま高さだけ確保)
+                        v.setTextViewText(R.id.tv_lyrics_next,
+                                (nextLine != null && !nextLine.isEmpty()) ? nextLine : "");
+                        v.setViewVisibility(R.id.tv_lyrics_next, android.view.View.VISIBLE);
+                    }
                 } else {
                     v.setTextViewText(R.id.tv_lyrics, "");
                     v.setViewVisibility(R.id.tv_lyrics, android.view.View.GONE);
+                    if (overlay) {
+                        v.setTextViewText(R.id.tv_lyrics_next, "");
+                        v.setViewVisibility(R.id.tv_lyrics_next, android.view.View.GONE);
+                    }
                 }
             }
             int btnColor = Color.WHITE;
@@ -113,6 +130,10 @@ public final class MusicUpdater {
                 v.setTextViewText(R.id.tv_source, "");
                 v.setTextViewText(R.id.tv_lyrics, "");
                 v.setViewVisibility(R.id.tv_lyrics, android.view.View.GONE);
+                if (overlay) {
+                    v.setTextViewText(R.id.tv_lyrics_next, "");
+                    v.setViewVisibility(R.id.tv_lyrics_next, android.view.View.GONE);
+                }
                 v.setTextColor(R.id.btn_play, canLaunch ? Color.WHITE : disabled);
                 v.setTextViewText(R.id.btn_play, "▶");
                 v.setTextColor(R.id.btn_prev, disabled);
