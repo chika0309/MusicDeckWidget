@@ -12,8 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 端末の起動完了を受けて、電源が切れる前に再生中だった音楽の再開を試みる。
  * - 「起動時の自動再開」が ON の時だけ
  * - 再開候補がある時だけ (判定は MusicSettings.resumeCandidatePkgForBoot。
- *   v0.4.5 から BOOT_COUNT ベース: 前セッションのスナップショットで
- *   「電源を切る前は再生中だったか」を壁時計に依存せず判定する)
+ *   前セッションのスナップショットで「電源を切る前は再生中だったか」を
+ *   壁時計に依存せず判定する。v0.4.6 から起動検出は boot_seq ベース)
  * - 一時停止して終わった場合は何もしない
  * - 評価は1起動につき1回だけ (BOOT_COMPLETED と QUICKBOOT_POWERON の
  *   両方で発火しても、2回目は静かに return する)
@@ -30,19 +30,19 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
         final Context app = context.getApplicationContext();
-        // 起動時評価は1起動につき1回だけ (v0.4.5)。
+        // まず起動検出を行い、前セッションの最終状態をスナップショットに
+        // 取り込む (v0.4.6)。この起動で最初の保存より先に評価が走っても、
+        // 前セッションの状態で判定できるようにするため。
+        MusicSettings.ensureSnapshotForNewBoot(app);
+        // 起動時評価は1起動につき1回だけ (v0.4.5、v0.4.6 で boot_seq 化)。
         // BOOT_COMPLETED と QUICKBOOT_POWERON の両方で発火するため、そのままだと
-        // 再開ログが2件並ぶ (2026-12-25 実機)。評価済みの BOOT_COUNT と同じなら
-        // ログも残さず静かに return する。BOOT_COUNT が取得できない環境では
-        // 重複防止は効かず、従来どおり両方で評価する。
+        // 再開ログが2件並ぶ (2026-12-25 実機)。評価済みなら
+        // ログも残さず静かに return する。
         // (MainActivity の「アプリを開いた時の再開」はこの記録とは無関係に動く)
-        int bootCount = MusicSettings.currentBootCount(app);
-        if (bootCount >= 0) {
-            if (MusicSettings.getBootEvaluatedCount(app) == bootCount) return;
-            MusicSettings.markBootEvaluated(app, bootCount);
-        }
+        if (MusicSettings.isBootEvaluationDuplicate(app)) return;
+        MusicSettings.markBootEvaluated(app);
         if (!MusicSettings.isBootResumeEnabled(app)) return;
-        // 再開候補の判定は MusicSettings に一本化 (v0.4.5 で BOOT_COUNT ベース)。
+        // 再開候補の判定は MusicSettings に一本化 (v0.4.6 で boot_seq ベース)。
         // 起動直後に一時停止セッションが保存状態を上書きした場合も、
         // 前セッションのスナップショットから救済する。
         // BootReceiver 経路ではスナップショットの消費もここで行う。

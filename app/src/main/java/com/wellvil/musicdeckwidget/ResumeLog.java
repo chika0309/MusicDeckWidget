@@ -63,6 +63,23 @@ public final class ResumeLog {
         public final boolean prevPlaying;
         public final String prevPkg;
         public final long prevAgeSec;
+        // 診断情報 (v0.4.6)。次に失敗しても写真1枚で理由が分かるように、
+        // 起動検出まわりの生値をそのまま残す。
+        // bootSeq は自前の起動連番、bootCountRaw は Settings.Global.BOOT_COUNT の
+        // 生値 (AI BOX では -1 = 取得不可。判定には使っていないことの証拠にもなる)。
+        // aliveGapSec は「前セッション最終保存と生存確認 last_alive_at の差 (秒)」で、
+        // 電源断直前の一時停止かどうかの判定材料。不明な場合は -1。
+        // noisyGapSec / activeGapSec は符号付きで、「出力先ロスト受信
+        // (last_noisy_at) / 画面オン最終確認 (last_active_at) が最終保存の
+        // 何秒前 (-)・何秒後 (+) か」。記録が無い場合は hasNoisy / hasActive が false。
+        // 次回失敗時に、どの信号が存在したかが写真で分かるようにするためのもの。
+        public final int bootSeq;
+        public final int bootCountRaw;
+        public final long aliveGapSec;
+        public final boolean hasNoisy;
+        public final long noisyGapSec;
+        public final boolean hasActive;
+        public final long activeGapSec;
         // 保険通知の許可状態 (試行開始時点)
         public final boolean notifPermitted;
 
@@ -89,6 +106,20 @@ public final class ResumeLog {
             long prevAt = MusicSettings.getPrevBootSavedAt(ctx);
             this.prevAgeSec = hasPrevState && prevAt > 0 && prevAt <= startedAtMs
                     ? (startedAtMs - prevAt) / 1000 : -1;
+            this.bootSeq = MusicSettings.getBootSeq(ctx);
+            this.bootCountRaw = MusicSettings.currentBootCount(ctx);
+            long aliveAt = MusicSettings.getLastAliveAt(ctx);
+            long finalSavedAt = hasPrevState ? prevAt : savedAt;
+            this.aliveGapSec = aliveAt > 0 && finalSavedAt > 0
+                    ? Math.abs(finalSavedAt - aliveAt) / 1000 : -1;
+            long noisyAt = MusicSettings.getLastNoisyAt(ctx);
+            this.hasNoisy = noisyAt > 0;
+            this.noisyGapSec = hasNoisy && finalSavedAt > 0
+                    ? (noisyAt - finalSavedAt) / 1000 : 0;
+            long activeAt = MusicSettings.getLastActiveAt(ctx);
+            this.hasActive = activeAt > 0;
+            this.activeGapSec = hasActive && finalSavedAt > 0
+                    ? (activeAt - finalSavedAt) / 1000 : 0;
             this.notifPermitted = ResumeNotifier.isPermissionGranted(ctx);
         }
     }
@@ -113,6 +144,13 @@ public final class ResumeLog {
             o.put("prevPlaying", a.prevPlaying);
             o.put("prevPkg", a.prevPkg == null ? "" : a.prevPkg);
             o.put("prevAgeSec", a.prevAgeSec);
+            o.put("bootSeq", a.bootSeq);
+            o.put("bootCountRaw", a.bootCountRaw);
+            o.put("aliveGapSec", a.aliveGapSec);
+            o.put("hasNoisy", a.hasNoisy);
+            o.put("noisyGapSec", a.noisyGapSec);
+            o.put("hasActive", a.hasActive);
+            o.put("activeGapSec", a.activeGapSec);
             o.put("targetPkg", a.targetPkg == null ? "" : a.targetPkg);
             o.put("launch", a.launchResult);
             o.put("found", a.sessionFound);
@@ -205,6 +243,35 @@ public final class ResumeLog {
                 sb.append("\n");
             }
 
+            // 診断情報 (v0.4.6)。起動検出と電源断判定の材料をそのまま出す。
+            // v0.4.5 以前の記録にはキーが無いので、その場合は行自体を出さない。
+            if (o.has("bootSeq")) {
+                sb.append("診断: 起動番号 ").append(o.optInt("bootSeq", 0));
+                sb.append("、BOOT_COUNT ").append(o.optInt("bootCountRaw", -1));
+                long gap = o.optLong("aliveGapSec", -1);
+                if (gap >= 0) {
+                    sb.append("、最終保存と生存確認の差 ").append(formatGap(gap));
+                } else {
+                    sb.append("、生存確認の記録なし");
+                }
+                // 電源断判定の信号 (v0.4.6 拡張分)。キーが無い古い記録では出さない。
+                if (o.has("hasNoisy")) {
+                    if (o.optBoolean("hasNoisy", false)) {
+                        sb.append("、出力ロスト: 最終保存の")
+                                .append(formatSignedGap(o.optLong("noisyGapSec", 0)));
+                    } else {
+                        sb.append("、出力ロスト記録なし");
+                    }
+                    if (o.optBoolean("hasActive", false)) {
+                        sb.append("、画面オン最終: 最終保存の")
+                                .append(formatSignedGap(o.optLong("activeGapSec", 0)));
+                    } else {
+                        sb.append("、画面オン記録なし");
+                    }
+                }
+                sb.append("\n");
+            }
+
             String target = o.optString("targetPkg", "");
             sb.append("再開先: ");
             sb.append(target.isEmpty() ? "(決まらなかった)" : MediaHub.labelFor(ctx, target));
@@ -251,6 +318,20 @@ public final class ResumeLog {
         if (LAUNCH_NO_INTENT.equals(launch)) return "起動できなかった (起動方法が見つからない)";
         if (LAUNCH_EXCEPTION.equals(launch)) return "起動できなかった (エラー)";
         return "起動していない (既存のセッションを使用)";
+    }
+
+    /** 差 (秒) の表示。「○○秒後」ではなく差分なので分秒表記にする。 */
+    private static String formatGap(long sec) {
+        if (sec < 60) return sec + "秒";
+        long m = sec / 60;
+        long s = sec % 60;
+        return s > 0 ? m + "分" + s + "秒" : m + "分";
+    }
+
+    /** 符号付きの差 (秒) を「○秒前」「○秒後」で表す。 */
+    private static String formatSignedGap(long sec) {
+        if (sec == 0) return "同時";
+        return formatGap(Math.abs(sec)) + (sec < 0 ? "前" : "後");
     }
 
     private static String formatDuration(long sec) {

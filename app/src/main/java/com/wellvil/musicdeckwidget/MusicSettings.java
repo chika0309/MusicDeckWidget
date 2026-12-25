@@ -2,6 +2,7 @@ package com.wellvil.musicdeckwidget;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 
@@ -19,8 +20,11 @@ import android.provider.Settings;
  * - アプリを開いた時の再開マーカー (v0.3.3、BootReceiver が立て MainActivity が消費する。
  *   リスナー接続時の保留フラグとは別に管理し、裏側の試行が失敗しても残るようにする)
  * - 前セッション最終状態のスナップショット (v0.4.5、prev_boot_* キー群)。
- *   起動回数カウンタ (Settings.Global.BOOT_COUNT) を使い、壁時計に依存せずに
- *   「電源を切る前は再生中だったか」を判定する
+ *   「電源を切る前は再生中だったか」を壁時計に依存せず判定するためのもの。
+ *   v0.4.6: 起動検出は BOOT_COUNT (この端末では取得できず -1 だった) をやめ、
+ *   elapsedRealtime の逆行検出 + 自前の連番 boot_seq に置き換えた。
+ *   あわせて生存確認ハートビート (last_alive_at) で「電源断直前の一時停止」を
+ *   再生扱いにする救済を追加した
  */
 public final class MusicSettings {
 
@@ -47,19 +51,42 @@ public final class MusicSettings {
     private static final String KEY_SELF_PAUSE_AT = "self_pause_at";
     private static final String KEY_PENDING_RESUME_AT = "pending_resume_at";
     private static final String KEY_OPEN_RESUME_AT = "open_resume_at";
-    // v0.4.5: BOOT_COUNT ベースの再開判定用キー群
-    private static final String KEY_LAST_BOOT_COUNT = "last_boot_count";
+    // v0.4.5: 前セッションのスナップショット用キー群
     private static final String KEY_PREV_BOOT_PLAYING = "prev_boot_playing";
     private static final String KEY_PREV_BOOT_PKG = "prev_boot_pkg";
     private static final String KEY_PREV_BOOT_SAVED_AT = "prev_boot_saved_at";
     private static final String KEY_PREV_BOOT_PLAYING_AT = "prev_boot_playing_at";
     private static final String KEY_PREV_BOOT_PLAYING_PKG = "prev_boot_playing_pkg";
-    private static final String KEY_PREV_BOOT_SNAPSHOT_COUNT = "prev_boot_snapshot_count";
-    private static final String KEY_PREV_BOOT_CONSUMED_COUNT = "prev_boot_consumed_count";
-    private static final String KEY_BOOT_EVALUATED_COUNT = "boot_evaluated_count";
+    // v0.4.6: 自前の起動連番 (boot_seq) ベースの起動検出用キー群。
+    // BOOT_COUNT は AI BOX 実機で取得できなかった (-1) ため使わない。
+    private static final String KEY_BOOT_SEQ = "boot_seq";
+    private static final String KEY_LAST_SEEN_ELAPSED = "last_seen_elapsed";
+    private static final String KEY_PREV_BOOT_SNAPSHOT_SEQ = "prev_boot_snapshot_seq";
+    private static final String KEY_PREV_BOOT_CONSUMED_SEQ = "prev_boot_consumed_seq";
+    private static final String KEY_BOOT_EVALUATED_SEQ = "boot_evaluated_seq";
+    private static final String KEY_BOOT_EVALUATED_AT = "boot_evaluated_at";
+    private static final String KEY_LAST_ALIVE_AT = "last_alive_at";
+    private static final String KEY_LAST_ACTIVE_AT = "last_active_at";
+    private static final String KEY_LAST_NOISY_AT = "last_noisy_at";
 
     /** 起動時再開を認める保存状態の鮮度 (12時間)。 */
     public static final long LAST_STATE_FRESH_MS = 12L * 60 * 60 * 1000;
+    /**
+     * 「電源断直前の一時停止」を再生扱いにする際の二次条件:
+     * 画面オン最終確認 (last_active_at) と一時停止の保存時刻の差の上限 (v0.4.6)。
+     * 一時停止の遅延保存 (20秒) とハートビート間隔 (60秒) より余裕を持たせた値。
+     */
+    public static final long POWER_CUT_ACTIVE_GAP_MS = 180_000;
+    /**
+     * 一次条件 (出力先ロスト) の時間窓 (v0.4.6): AUDIO_BECOMING_NOISY の
+     * 受信時刻が、一時停止の保存時刻のこの範囲内にあれば「出力先が抜けて
+     * 自動一時停止した」とみなす。下限側は遅延保存 (20秒) を見込んだ値、
+     * 上限側は保存後に抜けたケースも拾えるよう余裕を持たせた値。
+     */
+    public static final long NOISY_BEFORE_SAVE_MS = 30_000;
+    public static final long NOISY_AFTER_SAVE_MS = 120_000;
+    /** 起動時評価の重複とみなす間隔 (BOOT_COMPLETED と QUICKBOOT の二重発火対策)。 */
+    private static final long BOOT_EVAL_DEDUP_MS = 180_000;
     /** 起動時再開の保留フラグが有効な時間 (15分)。 */
     public static final long PENDING_RESUME_FRESH_MS = 15L * 60 * 1000;
 
@@ -224,23 +251,150 @@ public final class MusicSettings {
         return ms;
     }
 
-    // ---- 起動回数カウンタ (v0.4.5) ----
+    // ---- 起動検出 (v0.4.6: 自前の連番 boot_seq) ----
 
     /**
-     * 端末の起動回数カウンタ (Settings.Global.BOOT_COUNT) を返す。
-     * 起動のたびに増える単調カウンタで、壁時計がずれていても影響を受けない。
-     * 取得できない環境 (値が負など) では -1 を返す。その場合の再開判定は
-     * 従来の壁時計ロジックにフォールバックする ({@link #resumeCandidateInternal} 参照)。
+     * Settings.Global.BOOT_COUNT の生値を返す (診断ログ専用)。
+     * v0.4.5 では再開判定に使っていたが、AI BOX 実機では -1 (取得不可) で
+     * 判定が一切発動しなかったことが判明した (2026-12-25 実機ログに
+     * 「電源を切る前の状態」行が出ず、起動時ログが2件並んだ)。
+     * v0.4.6 以降、判定ロジックはこの値に一切依存しない。
      */
     public static int currentBootCount(Context ctx) {
         try {
-            int v = Settings.Global.getInt(
+            return Settings.Global.getInt(
                     ctx.getApplicationContext().getContentResolver(),
                     Settings.Global.BOOT_COUNT, -1);
-            return v < 0 ? -1 : v;
         } catch (RuntimeException e) {
             return -1;
         }
+    }
+
+    /** 自前の起動連番 (再起動を検出するたびに +1 される永続カウンタ)。 */
+    public static int getBootSeq(Context ctx) {
+        return prefs(ctx).getInt(KEY_BOOT_SEQ, 0);
+    }
+
+    /**
+     * 再起動の検出と、前セッション最終状態のスナップショット取得 (v0.4.6)。
+     *
+     * 検出方法: 保存や評価のたびに、その時点の SystemClock.elapsedRealtime() を
+     * last_seen_elapsed に記録しておく。elapsedRealtime は起動からの経過時間
+     * なので、再起動すると小さい値に戻る。「現在の elapsed が記録値より小さい」
+     * 場合は再起動があったとみなし、boot_seq を +1 する。
+     * プロセス再起動やアプリ更新では elapsed は逆行しないので誤発しない。
+     *
+     * 再起動を検出したら、上書きされる前に現在の保存状態 (= 前セッションの
+     * 最終状態) を prev_boot_* キー群へスナップショットし、取った起動の
+     * boot_seq を prev_boot_snapshot_seq に記録する。
+     *
+     * 呼び出し元: saveLastState の冒頭 (上書き前) と BootReceiver の評価開始時
+     * (最初の保存より先に評価が走っても取り込めるように)。ハートビートと
+     * 候補判定の入口からも呼ばれ、冪等 (同じ起動では2回目以降は何もしない)。
+     * 初回起動 (記録が無い場合) はスナップショットを作らず初期化だけする。
+     */
+    public static void ensureSnapshotForNewBoot(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        long nowElapsed = SystemClock.elapsedRealtime();
+        long lastSeen = p.getLong(KEY_LAST_SEEN_ELAPSED, -1);
+        if (lastSeen < 0) {
+            // 初回: 再起動かどうか判断する材料が無いので初期化だけする
+            SharedPreferences.Editor e = p.edit()
+                    .putLong(KEY_LAST_SEEN_ELAPSED, nowElapsed);
+            if (!p.contains(KEY_BOOT_SEQ)) e.putInt(KEY_BOOT_SEQ, 0);
+            e.commit();
+            return;
+        }
+        if (nowElapsed >= lastSeen) {
+            // 再起動なし。観測した elapsed を更新するだけ
+            if (nowElapsed != lastSeen) {
+                p.edit().putLong(KEY_LAST_SEEN_ELAPSED, nowElapsed).commit();
+            }
+            return;
+        }
+        // 再起動を検出した: 連番を進め、前セッションの最終状態を退避する
+        int seq = p.getInt(KEY_BOOT_SEQ, 0) + 1;
+        SharedPreferences.Editor e = p.edit()
+                .putInt(KEY_BOOT_SEQ, seq)
+                .putLong(KEY_LAST_SEEN_ELAPSED, nowElapsed)
+                .putInt(KEY_PREV_BOOT_SNAPSHOT_SEQ, seq);
+        long prevSavedAt = p.getLong(KEY_LAST_SAVED_AT, 0);
+        if (prevSavedAt > 0) {
+            e.putBoolean(KEY_PREV_BOOT_PLAYING, p.getBoolean(KEY_LAST_PLAYING, false))
+                    .putString(KEY_PREV_BOOT_PKG, p.getString(KEY_LAST_PKG, ""))
+                    .putLong(KEY_PREV_BOOT_SAVED_AT, prevSavedAt)
+                    .putLong(KEY_PREV_BOOT_PLAYING_AT, p.getLong(KEY_LAST_PLAYING_AT, 0))
+                    .putString(KEY_PREV_BOOT_PLAYING_PKG,
+                            p.getString(KEY_LAST_PLAYING_PKG, ""));
+        } else {
+            // 前セッションの記録自体が無いなら、古いスナップショットを残さない
+            e.remove(KEY_PREV_BOOT_PLAYING)
+                    .remove(KEY_PREV_BOOT_PKG)
+                    .remove(KEY_PREV_BOOT_SAVED_AT)
+                    .remove(KEY_PREV_BOOT_PLAYING_AT)
+                    .remove(KEY_PREV_BOOT_PLAYING_PKG);
+        }
+        e.commit();
+    }
+
+    // ---- 生存確認ハートビート (v0.4.6) ----
+
+    /**
+     * 生存確認 (last_alive_at) を現在時刻で更新する。
+     * MediaListenerService が 60 秒ごとに呼ぶ。「その時刻までプロセスが
+     * 生きていた」ことの最後の証拠になる。
+     * あわせて、画面がオン (PowerManager.isInteractive) の時だけ
+     * last_active_at も更新する。エンジンオフ後はアクセサリー電源で
+     * プロセスが生き続けても車側ディスプレイは止まるため、「生きている」
+     * だけでは電源断のタイミングを測れない。画面オンの最終確認時刻が、
+     * 電源断直前の一時停止かどうかの二次判定材料になる
+     * ({@link #powerCutCandidate})。
+     * 起動検出もあわせて行い、elapsed の観測を絶やさないようにする。
+     */
+    public static void recordHeartbeat(Context ctx) {
+        ensureSnapshotForNewBoot(ctx);
+        SharedPreferences.Editor e = prefs(ctx).edit()
+                .putLong(KEY_LAST_ALIVE_AT, System.currentTimeMillis());
+        try {
+            PowerManager pm = (PowerManager) ctx.getApplicationContext()
+                    .getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isInteractive()) {
+                e.putLong(KEY_LAST_ACTIVE_AT, System.currentTimeMillis());
+            }
+        } catch (RuntimeException ignored) {
+            // 画面状態が取れなくても生存確認だけは残す
+        }
+        e.commit();
+    }
+
+    /** 最後に生存確認できた時刻 (無ければ 0)。 */
+    public static long getLastAliveAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_LAST_ALIVE_AT, 0);
+    }
+
+    /** 最後に「画面オン」を確認できた時刻 (無ければ 0)。 */
+    public static long getLastActiveAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_LAST_ACTIVE_AT, 0);
+    }
+
+    // ---- 音声出力先ロストの記録 (v0.4.6) ----
+
+    /**
+     * AUDIO_BECOMING_NOISY (音声出力が抜けた通知) の受信時刻を記録する。
+     * MediaListenerService が受信時に呼ぶ。エンジンオフで車側ディスプレイ
+     * (音声の出力先) が止まるとこの通知が飛び、プレーヤーが自動で
+     * 一時停止するのが典型パターン。その時刻が「電源を切る前は再生中
+     * だった」ことの一次証拠になる ({@link #powerCutCandidate})。
+     */
+    public static void recordNoisy(Context ctx) {
+        prefs(ctx).edit()
+                .putLong(KEY_LAST_NOISY_AT, System.currentTimeMillis())
+                .commit();
+    }
+
+    /** 最後に音声出力先ロストを検出した時刻 (無ければ 0)。 */
+    public static long getLastNoisyAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_LAST_NOISY_AT, 0);
     }
 
     // ---- 最後の再生状態 ----
@@ -253,43 +407,18 @@ public final class MusicSettings {
      * (2026-12-25 の AI BOX 実機: 再生を確認したのに起動時ログが
      * 「記録なし」だった)。状態変化のたびの小さな書き込みなので同期でも問題ない。
      *
-     * v0.4.5: 保存の冒頭で BOOT_COUNT を確認し、この起動で初めての保存なら、
-     * 上書きする前に現在の保存状態 (= 前セッションの最終状態) を prev_boot_*
-     * キー群へスナップショットする。あわせて現在の BOOT_COUNT を
-     * last_boot_count に記録する。BOOT_COUNT が取得できない場合は
-     * スナップショットも行わず、従来どおりの保存だけを行う。
+     * v0.4.5: 保存の冒頭で、この起動で初めての保存なら、上書きする前に
+     * 現在の保存状態 (= 前セッションの最終状態) を prev_boot_* キー群へ
+     * スナップショットする。
+     * v0.4.6: スナップショット取得は共通ヘルパー ensureSnapshotForNewBoot に
+     * 集約した (起動検出は BOOT_COUNT ではなく elapsedRealtime の逆行で
+     * 行う)。保存のたびに呼ばれるので、起動直後の上書きより必ず先に
+     * スナップショットが取れる。
      */
     public static void saveLastState(Context ctx, boolean playing, String pkg) {
+        ensureSnapshotForNewBoot(ctx);
         SharedPreferences p = prefs(ctx);
         SharedPreferences.Editor e = p.edit();
-        int bootCount = currentBootCount(ctx);
-        if (bootCount >= 0 && p.getInt(KEY_LAST_BOOT_COUNT, -1) != bootCount) {
-            // この起動で初めての保存: 前セッションの最終状態を退避してから上書きする。
-            // 起動直後に復元された一時停止セッションが保存状態を上書きしても、
-            // 「電源を切る前は再生中だったか」が prev_boot_* に残る。
-            long prevSavedAt = p.getLong(KEY_LAST_SAVED_AT, 0);
-            if (prevSavedAt > 0) {
-                e.putBoolean(KEY_PREV_BOOT_PLAYING, p.getBoolean(KEY_LAST_PLAYING, false))
-                        .putString(KEY_PREV_BOOT_PKG, p.getString(KEY_LAST_PKG, ""))
-                        .putLong(KEY_PREV_BOOT_SAVED_AT, prevSavedAt)
-                        .putLong(KEY_PREV_BOOT_PLAYING_AT, p.getLong(KEY_LAST_PLAYING_AT, 0))
-                        .putString(KEY_PREV_BOOT_PLAYING_PKG,
-                                p.getString(KEY_LAST_PLAYING_PKG, ""));
-            } else {
-                // 前セッションの記録自体が無い (初回起動など) なら、
-                // 古いスナップショットが残らないよう消しておく
-                e.remove(KEY_PREV_BOOT_PLAYING)
-                        .remove(KEY_PREV_BOOT_PKG)
-                        .remove(KEY_PREV_BOOT_SAVED_AT)
-                        .remove(KEY_PREV_BOOT_PLAYING_AT)
-                        .remove(KEY_PREV_BOOT_PLAYING_PKG);
-            }
-            // スナップショットを取った起動の番号も記録する。
-            // 再開判定では「今回の起動で取られたスナップショット」だけを信用する
-            // (前回起動で取られたままの古いスナップショットを誤って使わないため)。
-            e.putInt(KEY_PREV_BOOT_SNAPSHOT_COUNT, bootCount);
-            e.putInt(KEY_LAST_BOOT_COUNT, bootCount);
-        }
         e.putBoolean(KEY_LAST_PLAYING, playing)
                 .putString(KEY_LAST_PKG, pkg == null ? "" : pkg)
                 .putLong(KEY_LAST_SAVED_AT, System.currentTimeMillis());
@@ -332,16 +461,16 @@ public final class MusicSettings {
         return at > 0 && System.currentTimeMillis() - at <= LAST_STATE_FRESH_MS;
     }
 
-    // ---- 前セッションのスナップショット (v0.4.5) ----
+    // ---- 前セッションのスナップショット (v0.4.5、v0.4.6 で boot_seq 化) ----
 
     /** 今回の起動で取られたスナップショットが存在するか。 */
     public static boolean hasPrevBootState(Context ctx) {
         SharedPreferences p = prefs(ctx);
         if (p.getLong(KEY_PREV_BOOT_SAVED_AT, 0) <= 0) return false;
-        int bootCount = currentBootCount(ctx);
-        // BOOT_COUNT が読める環境では、今回の起動で取られたものだけを有効とする
-        return bootCount < 0
-                || p.getInt(KEY_PREV_BOOT_SNAPSHOT_COUNT, -1) == bootCount;
+        // 今回の起動 (現在の boot_seq) で取られたものだけを有効とする。
+        // 前回起動で取られたままの古いスナップショットを「直前の電源オフ前の
+        // 状態」と取り違えないため。
+        return p.getInt(KEY_PREV_BOOT_SNAPSHOT_SEQ, -1) == p.getInt(KEY_BOOT_SEQ, 0);
     }
 
     /** 前セッションの最終状態が「再生中」だったか。 */
@@ -357,6 +486,16 @@ public final class MusicSettings {
     /** 前セッションの最終状態が保存された時刻 (無ければ 0)。 */
     public static long getPrevBootSavedAt(Context ctx) {
         return prefs(ctx).getLong(KEY_PREV_BOOT_SAVED_AT, 0);
+    }
+
+    /** 前セッションで最後に「再生中」と記録した時刻 (無ければ 0)。 */
+    public static long getPrevBootPlayingAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_PREV_BOOT_PLAYING_AT, 0);
+    }
+
+    /** 前セッションで最後に「再生中」と記録したアプリ (無ければ空)。 */
+    public static String getPrevBootPlayingPkg(Context ctx) {
+        return prefs(ctx).getString(KEY_PREV_BOOT_PLAYING_PKG, "");
     }
 
     /**
@@ -382,88 +521,142 @@ public final class MusicSettings {
     }
 
     /**
-     * 候補判定の本体 (v0.4.5 で BOOT_COUNT ベースに作り替え)。
+     * 候補判定の本体 (v0.4.6 で boot_seq ベースに作り替え)。
      *
      * 1. 現在の保存状態が「再生中」で鮮度内なら、そのアプリが候補 (従来どおり)。
-     * 2. BOOT_COUNT が取得できる場合は、前セッションのスナップショットで判定する。
+     * 2. 前セッションのスナップショット (今回の起動で取られたもの) で判定する。
      *    起動直後に復元セッションが一時停止で保存状態を上書きしても (2026-12-24 実機)、
      *    スナップショットには「電源を切る前の最終状態」が残っている。
      *    - スナップショットが「再生中」ならそのアプリが候補。
      *      ユーザーが自分で一時停止してから電源を切った場合はスナップショットも
      *      「一時停止」になるので候補にしない (従来の正しい挙動)。
+     *    - スナップショットが「一時停止」でも、電源断直前の一時停止とみられる
+     *      場合は再生扱いにして救済する ({@link #powerCutCandidate}、v0.4.6)。
      *    - 鮮度 (12時間) チェックは、スナップショットの saved_at が現在時刻以下の
      *      時だけ行う。saved_at が現在時刻より未来 = 起動直後の時計が巻き戻って
      *      いた (2026-12-25 の AI BOX 実機では起動直後に 6月4日と表示された) 場合は
      *      経過時間が測れないので、年齢不明として候補を認める。
      *    - bootRoute の時は、候補を返したらこの起動での消費済みを記録する。
-     * 3. BOOT_COUNT が取得できない場合のみ、従来 (v0.3.6) の壁時計ロジックで
-     *    救済判定を行う (フォールバック)。
+     *
+     * v0.4.5 にあった「BOOT_COUNT が取得できない場合の壁時計フォールバック」は
+     * 廃止した。boot_seq 方式ではスナップショットが端末によらず必ず取れる
+     * (saveLastState と BootReceiver の両方が ensureSnapshotForNewBoot を
+     * 先に呼ぶ) ため、上書き救済の役割はスナップショットが担う。
      */
     private static String resumeCandidateInternal(Context ctx, boolean bootRoute) {
+        ensureSnapshotForNewBoot(ctx);
         if (hasFreshPlayingState(ctx)) {
             String pkg = getLastPkg(ctx);
             return pkg == null || pkg.isEmpty() ? null : pkg;
         }
-        int bootCount = currentBootCount(ctx);
-        if (bootCount >= 0) {
-            SharedPreferences p = prefs(ctx);
-            // 今回の起動で取られたスナップショットだけを信用する。
-            // まだこの起動で保存が起きていない (BootReceiver が最初の保存より
-            // 先に評価した) 場合はスナップショットが前セッションのものではないので
-            // 使わない。その場合は現在の保存状態 (= 前セッションの最終状態そのもの) が
-            // 上の 1. で判定済みなので、ここで null を返して正しい。
-            if (!hasPrevBootState(ctx)) return null;
-            if (!wasPrevBootPlaying(ctx)) return null;
-            String prevPkg = getPrevBootPkg(ctx);
-            if (prevPkg == null || prevPkg.isEmpty()) return null;
-            if (bootRoute
-                    && p.getInt(KEY_PREV_BOOT_CONSUMED_COUNT, -1) == bootCount) {
-                return null; // この起動では既に消費済み
-            }
-            long prevSavedAt = getPrevBootSavedAt(ctx);
-            long now = System.currentTimeMillis();
-            if (prevSavedAt > 0 && prevSavedAt <= now
-                    && now - prevSavedAt > LAST_STATE_FRESH_MS) {
-                return null; // 時計が整合していて、かつ12時間を超えている
-            }
-            if (bootRoute) {
-                p.edit().putInt(KEY_PREV_BOOT_CONSUMED_COUNT, bootCount).commit();
-            }
-            return prevPkg;
-        }
-        // フォールバック: BOOT_COUNT が取得できない環境では従来の壁時計ロジック。
-        // 「最後に再生中と記録したのが今回の起動より前で鮮度内、かつ現在の保存状態が
-        // 今回の起動より後に書かれている」場合だけ、起動直後の上書きとみなして救済する。
-        long playingAt = getLastPlayingAt(ctx);
-        String playingPkg = getLastPlayingPkg(ctx);
-        if (playingAt <= 0 || playingPkg == null || playingPkg.isEmpty()) return null;
+        SharedPreferences p = prefs(ctx);
+        // 今回の起動で取られたスナップショットだけを信用する。
+        if (!hasPrevBootState(ctx)) return null;
+        int seq = p.getInt(KEY_BOOT_SEQ, 0);
+        boolean consumed = p.getInt(KEY_PREV_BOOT_CONSUMED_SEQ, -1) == seq;
+        long prevSavedAt = getPrevBootSavedAt(ctx);
         long now = System.currentTimeMillis();
-        if (now - playingAt > LAST_STATE_FRESH_MS) return null;
-        long bootAt = now - SystemClock.elapsedRealtime();
-        // 「再生中」の記録が今回の起動より前で、
-        // 現在の保存状態が今回の起動より後に書かれている場合だけ救済する。
-        // (起動前に自分で止めて終わっていた場合は saved_at も起動前なので対象外)
-        if (playingAt >= bootAt) return null;
-        if (getLastSavedAt(ctx) <= bootAt) return null;
+        if (prevSavedAt > 0 && prevSavedAt <= now
+                && now - prevSavedAt > LAST_STATE_FRESH_MS) {
+            return null; // 時計が整合していて、かつ12時間を超えている
+        }
+        String candidate = null;
+        if (wasPrevBootPlaying(ctx)) {
+            candidate = getPrevBootPkg(ctx);
+        } else {
+            // スナップショットは「一時停止」: 電源断直前の一時停止なら救済する
+            candidate = powerCutCandidate(ctx);
+        }
+        if (candidate == null || candidate.isEmpty()) return null;
+        if (bootRoute) {
+            if (consumed) return null; // この起動では既に消費済み
+            p.edit().putInt(KEY_PREV_BOOT_CONSUMED_SEQ, seq).commit();
+        }
+        return candidate;
+    }
+
+    /**
+     * 「電源断直前の一時停止」を再生扱いにする救済判定 (v0.4.6)。
+     *
+     * 2026-12-25 の AI BOX 実機で確定した挙動: ユーザーは再生中にエンジンを
+     * 切っているのに、前セッションの最終保存状態は「一時停止」だった。
+     * ユーザーからの実機情報: この車はエンジンオフ後もしばらくアクセサリー
+     * 電源が生きており、AI BOX への通電は続くが、ナビ画面 (車側ディスプレイ)
+     * は停止する。そのため、音声の出力先 (HDMI 等) が失われ、
+     * ACTION_AUDIO_BECOMING_NOISY でプレーヤーが自動一時停止した可能性が
+     * 高い。一時停止の遅延保存 (20秒) が確定したのも、アクセサリー電源で
+     * 端末が生き続けたためと符合する。
+     *
+     * 次のすべてを満たす場合だけ「電源を切る前は実質再生中だった」として、
+     * 最後に再生中だったアプリを候補に返す:
+     * (a) 前セッションで最後に「再生中」だった記録が、最終状態と同じ
+     *     アプリについて残っている。
+     * (b') 一次条件: 一時停止の保存時刻の前後 (30秒前〜120秒後) に
+     *     AUDIO_BECOMING_NOISY の受信記録がある (= 出力先ロストによる
+     *     自動一時停止)。
+     * (b'') 二次条件 (NOISY が来ない端末向けの保険): 画面オン最終確認
+     *     (last_active_at) が一時停止の保存時刻より
+     *     {@link #POWER_CUT_ACTIVE_GAP_MS} 以上先へ進んでいない。
+     *     ユーザーが自分で止めて、その後も画面オンで端末を使い続けた
+     *     場合は last_active_at が先へ進むので、この条件を満たさない。
+     *     (b') (b'') のどちらかを満たせばよい。
+     * (c) その一時停止が自アプリのウィジェット操作によるものではない
+     *     (self-pause 記録が「最後の再生中」以降・一時停止保存以前にあれば除外)。
+     */
+    private static String powerCutCandidate(Context ctx) {
+        String pausedPkg = getPrevBootPkg(ctx);
+        long playingAt = getPrevBootPlayingAt(ctx);
+        String playingPkg = getPrevBootPlayingPkg(ctx);
+        if (playingAt <= 0 || playingPkg == null || playingPkg.isEmpty()) return null;
+        if (!playingPkg.equals(pausedPkg)) return null; // (a) 同じアプリ
+        long pausedAt = getPrevBootSavedAt(ctx);
+        if (pausedAt <= 0) return null;
+        long selfAt = getSelfPauseAt(ctx);
+        if (selfAt > 0 && selfAt >= playingAt && selfAt <= pausedAt + 5_000) {
+            return null; // (c) 自分で止めた一時停止
+        }
+        // (b') 一次条件: 出力先ロストの記録が一時停止保存の前後にある
+        long noisyAt = getLastNoisyAt(ctx);
+        boolean noisyHit = noisyAt > 0
+                && noisyAt >= pausedAt - NOISY_BEFORE_SAVE_MS
+                && noisyAt <= pausedAt + NOISY_AFTER_SAVE_MS;
+        // (b'') 二次条件: 画面オンの確認が一時停止保存より先へ進んでいない
+        long activeAt = getLastActiveAt(ctx);
+        boolean activeHit = activeAt > 0
+                && activeAt - pausedAt <= POWER_CUT_ACTIVE_GAP_MS;
+        if (!noisyHit && !activeHit) return null;
         return playingPkg;
     }
 
-    // ---- 起動時評価の重複防止 (v0.4.5) ----
+    // ---- 起動時評価の重複防止 (v0.4.5、v0.4.6 で boot_seq 化) ----
 
     /**
-     * BootReceiver の起動時評価を済ませた BOOT_COUNT を返す (未評価なら -1)。
+     * 今回の起動の評価が既に済んでいる (重複発火) かどうか。
      * BOOT_COMPLETED と QUICKBOOT_POWERON の両方で発火しても、評価は
-     * 1起動につき1回だけにするための記録 (2026-12-25 実機で再開ログが
-     * 2件並んだ)。BOOT_COUNT が取得できない環境では常に -1 扱いで、
-     * 重複防止は効かない (従来動作のまま)。
+     * 1起動につき1回だけにするための判定 (2026-12-25 実機で再開ログが
+     * 2件並んだ)。boot_seq が一致し、かつ前回評価から
+     * {@link #BOOT_EVAL_DEDUP_MS} 以内なら重複とみなす。時刻条件を付けるのは、
+     * 万一再起動の検出を取りこぼして boot_seq が進まなかった場合に、
+     * 次の起動の評価まで黙ってしまうのを防ぐため (二重発火は数秒以内に
+     * 並ぶので、この範囲で十分に切り分けられる)。
+     * 呼び出し前に ensureSnapshotForNewBoot で boot_seq を最新化しておくこと。
      */
-    public static int getBootEvaluatedCount(Context ctx) {
-        return prefs(ctx).getInt(KEY_BOOT_EVALUATED_COUNT, -1);
+    public static boolean isBootEvaluationDuplicate(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        if (p.getInt(KEY_BOOT_EVALUATED_SEQ, -1) != p.getInt(KEY_BOOT_SEQ, 0)) {
+            return false;
+        }
+        long at = p.getLong(KEY_BOOT_EVALUATED_AT, 0);
+        if (at <= 0) return true;
+        return Math.abs(System.currentTimeMillis() - at) <= BOOT_EVAL_DEDUP_MS;
     }
 
     /** BootReceiver の起動時評価を済ませたことを記録する。 */
-    public static void markBootEvaluated(Context ctx, int bootCount) {
-        prefs(ctx).edit().putInt(KEY_BOOT_EVALUATED_COUNT, bootCount).commit();
+    public static void markBootEvaluated(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        p.edit().putInt(KEY_BOOT_EVALUATED_SEQ, p.getInt(KEY_BOOT_SEQ, 0))
+                .putLong(KEY_BOOT_EVALUATED_AT, System.currentTimeMillis())
+                .commit();
     }
 
     // ---- 自分で一時停止した印 ----
@@ -477,6 +670,11 @@ public final class MusicSettings {
     public static boolean isSelfPauseRecent(Context ctx, long windowMs) {
         long at = prefs(ctx).getLong(KEY_SELF_PAUSE_AT, 0);
         return at > 0 && System.currentTimeMillis() - at <= windowMs;
+    }
+
+    /** 最後に自分で一時停止した時刻 (無ければ 0)。電源断救済の除外判定用。 */
+    public static long getSelfPauseAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_SELF_PAUSE_AT, 0);
     }
 
     // ---- 起動時再開の保留フラグ ----
