@@ -1,4 +1,13 @@
-# MusicDeck Widget v0.4.2
+# MusicDeck Widget v0.4.3
+
+## v0.4.3 の変更点 (再開用保存の同期書き込み化)
+
+- 2026-12-25 の AI BOX 実機で、Spotify 再生をウィジェットで確認したのに
+  起動時ログが「再生していた記録がなかった (記録なし)」になった。
+  再生状態の保存が apply() (非同期) で、車載機の突然の電源断で
+  書き込みがストレージへ届く前に消えた可能性が高い。
+- 再開に関わる保存 (最後の再生状態・再開保留フラグ・アプリ起動時マーカー・
+  自前一時停止の印) を commit() (同期書き込み) に変更した。
 
 ## v0.4.2 の変更点 (再開ログの削除ボタン)
 
@@ -360,7 +369,7 @@ Gradle デーモンが使えない環境向けに手動パイプラインを用�
 
 ```bash
 ./build-manual.sh   # aapt2 -> javac -> d8 -> zipalign -> apksigner
-# 成果物: MusicDeckWidget-v0.4.2.apk (署名鍵は build-manual/debug.keystore に保持)
+# 成果物: MusicDeckWidget-v0.4.3.apk (署名鍵は build-manual/debug.keystore に保持)
 ```
 
 ## v0.3.6 の変更点 (一時停止保存の猶予と、起動直後の上書き救済)

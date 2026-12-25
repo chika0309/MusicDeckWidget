@@ -4,7 +4,7 @@ Spotify や Amazon Music などで再生中の曲を、ホーム画面のウィ�
 ジャケット写真・曲名の表示、再生/一時停止・前後の曲への移動に加えて、歌詞の表示にも対応しています。
 車載 AI BOX（NEXGIA DRIVE）でも、Android スマホでも使えます。
 
-- バージョン: v0.4.2
+- バージョン: v0.4.3
 - パッケージ名: com.wellvil.musicdeckwidget
 - 作者: wellvil
 
@@ -38,7 +38,7 @@ Spotify や Amazon Music などで再生中の曲を、ホーム画面のウィ�
 
 ## インストール手順
 
-1. APK ファイル（MusicDeckWidget-v0.4.2.apk）を端末にダウンロードします。
+1. APK ファイル（MusicDeckWidget-v0.4.3.apk）を端末にダウンロードします。
    - 車載 AI BOX へは、Google Drive 経由や USB メモリで渡す方法が確実です。
 2. APK を開いてインストールします。
    - 「提供元不明のアプリ」の確認が出た場合は、許可して続けてください。

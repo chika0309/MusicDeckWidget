@@ -190,7 +190,14 @@ public final class MusicSettings {
 
     // ---- 最後の再生状態 ----
 
-    /** 再生状態が変わるたびに MediaHub から呼ばれる。 */
+    /**
+     * 再生状態が変わるたびに MediaHub から呼ばれる。
+     * v0.4.3: apply() (非同期) から commit() (同期) に変更した。
+     * 車載機は電源が突然落ちるため、apply() の書き込みがストレージへ
+     * 届く前に電源が切れると「再生中だった」記録ごと消えてしまう
+     * (2026-12-25 の AI BOX 実機: 再生を確認したのに起動時ログが
+     * 「記録なし」だった)。状態変化のたびの小さな書き込みなので同期でも問題ない。
+     */
     public static void saveLastState(Context ctx, boolean playing, String pkg) {
         SharedPreferences.Editor e = prefs(ctx).edit()
                 .putBoolean(KEY_LAST_PLAYING, playing)
@@ -203,7 +210,7 @@ public final class MusicSettings {
             e.putLong(KEY_LAST_PLAYING_AT, System.currentTimeMillis())
                     .putString(KEY_LAST_PLAYING_PKG, pkg == null ? "" : pkg);
         }
-        e.apply();
+        e.commit();
     }
 
     /** 最後に「再生中」と保存した時刻 (無ければ 0)。 */
@@ -270,7 +277,7 @@ public final class MusicSettings {
 
     /** 自アプリの操作で pause を送った時に呼ぶ。 */
     public static void markSelfPause(Context ctx) {
-        prefs(ctx).edit().putLong(KEY_SELF_PAUSE_AT, System.currentTimeMillis()).apply();
+        prefs(ctx).edit().putLong(KEY_SELF_PAUSE_AT, System.currentTimeMillis()).commit();
     }
 
     /** 直近 windowMs 以内に自分で一時停止していたら true。 */
@@ -282,7 +289,7 @@ public final class MusicSettings {
     // ---- 起動時再開の保留フラグ ----
 
     public static void setPendingResume(Context ctx) {
-        prefs(ctx).edit().putLong(KEY_PENDING_RESUME_AT, System.currentTimeMillis()).apply();
+        prefs(ctx).edit().putLong(KEY_PENDING_RESUME_AT, System.currentTimeMillis()).commit();
     }
 
     /**
@@ -293,7 +300,7 @@ public final class MusicSettings {
         SharedPreferences p = prefs(ctx);
         long at = p.getLong(KEY_PENDING_RESUME_AT, 0);
         if (at <= 0) return false;
-        p.edit().remove(KEY_PENDING_RESUME_AT).apply();
+        p.edit().remove(KEY_PENDING_RESUME_AT).commit();
         return System.currentTimeMillis() - at <= PENDING_RESUME_FRESH_MS;
     }
 
@@ -308,7 +315,7 @@ public final class MusicSettings {
      * (または通知タップで再開する) まで残り続けるのが役割。
      */
     public static void setOpenResumePending(Context ctx) {
-        prefs(ctx).edit().putLong(KEY_OPEN_RESUME_AT, System.currentTimeMillis()).apply();
+        prefs(ctx).edit().putLong(KEY_OPEN_RESUME_AT, System.currentTimeMillis()).commit();
     }
 
     /**
@@ -322,6 +329,6 @@ public final class MusicSettings {
     }
 
     public static void clearOpenResumePending(Context ctx) {
-        prefs(ctx).edit().remove(KEY_OPEN_RESUME_AT).apply();
+        prefs(ctx).edit().remove(KEY_OPEN_RESUME_AT).commit();
     }
 }
