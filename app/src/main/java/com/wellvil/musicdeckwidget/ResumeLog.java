@@ -56,6 +56,13 @@ public final class ResumeLog {
         public final boolean savedPlaying;
         public final String savedPkg;
         public final long savedAgeSec;
+        // 前セッションのスナップショット (v0.4.5)。起動直後の上書きで現在の保存状態が
+        // 「一時停止」になっていても、電源を切る前が再生中だったかはこちらで分かる。
+        // prevAgeSec は saved_at が未来 (起動直後の時計ずれ) の時は -1 = 経過時間不明。
+        public final boolean hasPrevState;
+        public final boolean prevPlaying;
+        public final String prevPkg;
+        public final long prevAgeSec;
         // 保険通知の許可状態 (試行開始時点)
         public final boolean notifPermitted;
 
@@ -76,6 +83,12 @@ public final class ResumeLog {
             this.savedPkg = MusicSettings.getLastPkg(ctx);
             this.savedAgeSec = hasSavedState
                     ? Math.max(0, (startedAtMs - savedAt) / 1000) : -1;
+            this.hasPrevState = MusicSettings.hasPrevBootState(ctx);
+            this.prevPlaying = MusicSettings.wasPrevBootPlaying(ctx);
+            this.prevPkg = MusicSettings.getPrevBootPkg(ctx);
+            long prevAt = MusicSettings.getPrevBootSavedAt(ctx);
+            this.prevAgeSec = hasPrevState && prevAt > 0 && prevAt <= startedAtMs
+                    ? (startedAtMs - prevAt) / 1000 : -1;
             this.notifPermitted = ResumeNotifier.isPermissionGranted(ctx);
         }
     }
@@ -96,6 +109,10 @@ public final class ResumeLog {
             o.put("savedPlaying", a.savedPlaying);
             o.put("savedPkg", a.savedPkg == null ? "" : a.savedPkg);
             o.put("savedAgeSec", a.savedAgeSec);
+            o.put("hasPrev", a.hasPrevState);
+            o.put("prevPlaying", a.prevPlaying);
+            o.put("prevPkg", a.prevPkg == null ? "" : a.prevPkg);
+            o.put("prevAgeSec", a.prevAgeSec);
             o.put("targetPkg", a.targetPkg == null ? "" : a.targetPkg);
             o.put("launch", a.launchResult);
             o.put("found", a.sessionFound);
@@ -164,6 +181,26 @@ public final class ResumeLog {
                 long age = o.optLong("savedAgeSec", -1);
                 if (age >= 0) {
                     sb.append("、保存から ").append(formatDuration(age));
+                }
+                sb.append("\n");
+            }
+
+            // 前セッションのスナップショット (v0.4.5)。
+            // 現在の保存状態が起動直後の上書きを受けた後でも、
+            // 「電源を切る前は再生中だった」ことがここで分かる。
+            if (o.optBoolean("hasPrev", false)) {
+                sb.append("電源を切る前の状態: ");
+                sb.append(o.optBoolean("prevPlaying", false)
+                        ? "再生中だった" : "一時停止で終わっていた");
+                String pp = o.optString("prevPkg", "");
+                if (!pp.isEmpty()) {
+                    sb.append(" (").append(MediaHub.labelFor(ctx, pp)).append(")");
+                }
+                long pAge = o.optLong("prevAgeSec", -1);
+                if (pAge >= 0) {
+                    sb.append("、保存から ").append(formatDuration(pAge));
+                } else {
+                    sb.append(" (保存時刻が未来のため経過時間不明)");
                 }
                 sb.append("\n");
             }

@@ -3,6 +3,7 @@ package com.wellvil.musicdeckwidget;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
+import android.provider.Settings;
 
 /**
  * MusicDeck Widgetの設定と「最後の再生状態」の保存。
@@ -17,6 +18,9 @@ import android.os.SystemClock;
  * - 起動時再開の保留フラグ (リスナーサービス接続時の保険用)
  * - アプリを開いた時の再開マーカー (v0.3.3、BootReceiver が立て MainActivity が消費する。
  *   リスナー接続時の保留フラグとは別に管理し、裏側の試行が失敗しても残るようにする)
+ * - 前セッション最終状態のスナップショット (v0.4.5、prev_boot_* キー群)。
+ *   起動回数カウンタ (Settings.Global.BOOT_COUNT) を使い、壁時計に依存せずに
+ *   「電源を切る前は再生中だったか」を判定する
  */
 public final class MusicSettings {
 
@@ -43,6 +47,16 @@ public final class MusicSettings {
     private static final String KEY_SELF_PAUSE_AT = "self_pause_at";
     private static final String KEY_PENDING_RESUME_AT = "pending_resume_at";
     private static final String KEY_OPEN_RESUME_AT = "open_resume_at";
+    // v0.4.5: BOOT_COUNT ベースの再開判定用キー群
+    private static final String KEY_LAST_BOOT_COUNT = "last_boot_count";
+    private static final String KEY_PREV_BOOT_PLAYING = "prev_boot_playing";
+    private static final String KEY_PREV_BOOT_PKG = "prev_boot_pkg";
+    private static final String KEY_PREV_BOOT_SAVED_AT = "prev_boot_saved_at";
+    private static final String KEY_PREV_BOOT_PLAYING_AT = "prev_boot_playing_at";
+    private static final String KEY_PREV_BOOT_PLAYING_PKG = "prev_boot_playing_pkg";
+    private static final String KEY_PREV_BOOT_SNAPSHOT_COUNT = "prev_boot_snapshot_count";
+    private static final String KEY_PREV_BOOT_CONSUMED_COUNT = "prev_boot_consumed_count";
+    private static final String KEY_BOOT_EVALUATED_COUNT = "boot_evaluated_count";
 
     /** 起動時再開を認める保存状態の鮮度 (12時間)。 */
     public static final long LAST_STATE_FRESH_MS = 12L * 60 * 60 * 1000;
@@ -210,6 +224,25 @@ public final class MusicSettings {
         return ms;
     }
 
+    // ---- 起動回数カウンタ (v0.4.5) ----
+
+    /**
+     * 端末の起動回数カウンタ (Settings.Global.BOOT_COUNT) を返す。
+     * 起動のたびに増える単調カウンタで、壁時計がずれていても影響を受けない。
+     * 取得できない環境 (値が負など) では -1 を返す。その場合の再開判定は
+     * 従来の壁時計ロジックにフォールバックする ({@link #resumeCandidateInternal} 参照)。
+     */
+    public static int currentBootCount(Context ctx) {
+        try {
+            int v = Settings.Global.getInt(
+                    ctx.getApplicationContext().getContentResolver(),
+                    Settings.Global.BOOT_COUNT, -1);
+            return v < 0 ? -1 : v;
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
     // ---- 最後の再生状態 ----
 
     /**
@@ -219,10 +252,45 @@ public final class MusicSettings {
      * 届く前に電源が切れると「再生中だった」記録ごと消えてしまう
      * (2026-12-25 の AI BOX 実機: 再生を確認したのに起動時ログが
      * 「記録なし」だった)。状態変化のたびの小さな書き込みなので同期でも問題ない。
+     *
+     * v0.4.5: 保存の冒頭で BOOT_COUNT を確認し、この起動で初めての保存なら、
+     * 上書きする前に現在の保存状態 (= 前セッションの最終状態) を prev_boot_*
+     * キー群へスナップショットする。あわせて現在の BOOT_COUNT を
+     * last_boot_count に記録する。BOOT_COUNT が取得できない場合は
+     * スナップショットも行わず、従来どおりの保存だけを行う。
      */
     public static void saveLastState(Context ctx, boolean playing, String pkg) {
-        SharedPreferences.Editor e = prefs(ctx).edit()
-                .putBoolean(KEY_LAST_PLAYING, playing)
+        SharedPreferences p = prefs(ctx);
+        SharedPreferences.Editor e = p.edit();
+        int bootCount = currentBootCount(ctx);
+        if (bootCount >= 0 && p.getInt(KEY_LAST_BOOT_COUNT, -1) != bootCount) {
+            // この起動で初めての保存: 前セッションの最終状態を退避してから上書きする。
+            // 起動直後に復元された一時停止セッションが保存状態を上書きしても、
+            // 「電源を切る前は再生中だったか」が prev_boot_* に残る。
+            long prevSavedAt = p.getLong(KEY_LAST_SAVED_AT, 0);
+            if (prevSavedAt > 0) {
+                e.putBoolean(KEY_PREV_BOOT_PLAYING, p.getBoolean(KEY_LAST_PLAYING, false))
+                        .putString(KEY_PREV_BOOT_PKG, p.getString(KEY_LAST_PKG, ""))
+                        .putLong(KEY_PREV_BOOT_SAVED_AT, prevSavedAt)
+                        .putLong(KEY_PREV_BOOT_PLAYING_AT, p.getLong(KEY_LAST_PLAYING_AT, 0))
+                        .putString(KEY_PREV_BOOT_PLAYING_PKG,
+                                p.getString(KEY_LAST_PLAYING_PKG, ""));
+            } else {
+                // 前セッションの記録自体が無い (初回起動など) なら、
+                // 古いスナップショットが残らないよう消しておく
+                e.remove(KEY_PREV_BOOT_PLAYING)
+                        .remove(KEY_PREV_BOOT_PKG)
+                        .remove(KEY_PREV_BOOT_SAVED_AT)
+                        .remove(KEY_PREV_BOOT_PLAYING_AT)
+                        .remove(KEY_PREV_BOOT_PLAYING_PKG);
+            }
+            // スナップショットを取った起動の番号も記録する。
+            // 再開判定では「今回の起動で取られたスナップショット」だけを信用する
+            // (前回起動で取られたままの古いスナップショットを誤って使わないため)。
+            e.putInt(KEY_PREV_BOOT_SNAPSHOT_COUNT, bootCount);
+            e.putInt(KEY_LAST_BOOT_COUNT, bootCount);
+        }
+        e.putBoolean(KEY_LAST_PLAYING, playing)
                 .putString(KEY_LAST_PKG, pkg == null ? "" : pkg)
                 .putLong(KEY_LAST_SAVED_AT, System.currentTimeMillis());
         if (playing) {
@@ -264,23 +332,108 @@ public final class MusicSettings {
         return at > 0 && System.currentTimeMillis() - at <= LAST_STATE_FRESH_MS;
     }
 
+    // ---- 前セッションのスナップショット (v0.4.5) ----
+
+    /** 今回の起動で取られたスナップショットが存在するか。 */
+    public static boolean hasPrevBootState(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        if (p.getLong(KEY_PREV_BOOT_SAVED_AT, 0) <= 0) return false;
+        int bootCount = currentBootCount(ctx);
+        // BOOT_COUNT が読める環境では、今回の起動で取られたものだけを有効とする
+        return bootCount < 0
+                || p.getInt(KEY_PREV_BOOT_SNAPSHOT_COUNT, -1) == bootCount;
+    }
+
+    /** 前セッションの最終状態が「再生中」だったか。 */
+    public static boolean wasPrevBootPlaying(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_PREV_BOOT_PLAYING, false);
+    }
+
+    /** 前セッションの最終状態のアプリ (無ければ空)。 */
+    public static String getPrevBootPkg(Context ctx) {
+        return prefs(ctx).getString(KEY_PREV_BOOT_PKG, "");
+    }
+
+    /** 前セッションの最終状態が保存された時刻 (無ければ 0)。 */
+    public static long getPrevBootSavedAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_PREV_BOOT_SAVED_AT, 0);
+    }
+
     /**
-     * 起動時再開の候補アプリを返す (再開すべきでなければ null、v0.3.6)。
-     * 通常は保存状態が「再生中」で鮮度内なら、そのアプリが候補。
-     * それに加えて「起動直後の上書き」の救済を行う: AI BOX のように、
-     * 起動直後に音楽アプリが一時停止状態のセッションを復元し、
-     * リスナーの状態記録が「一時停止」で保存状態を上書きしてしまうと、
-     * 電源を切る前は再生中だったのに再開が見送られてしまう (2026-12-24 実機)。
-     * そこで、最後に「再生中」と記録したのが今回の起動より前で鮮度内、
-     * かつ現在の保存状態 (一時停止) が今回の起動より後に書かれたものなら、
-     * その一時停止は起動直後の復元セッションによる上書きとみなし、
-     * 「再生中だった」アプリを候補として返す。
+     * 起動時再開の候補アプリを返す (再開すべきでなければ null)。
+     * アプリを開いた時・通知タップ・リスナー接続時の経路から使う、副作用のない版。
+     * スナップショットの消費は行わない (各経路が持つ一回限りのゲート
+     * ― 保留マーカーや保留フラグ ― で多重実行を防ぐ)。
      */
     public static String resumeCandidatePkg(Context ctx) {
+        return resumeCandidateInternal(ctx, false);
+    }
+
+    /**
+     * BootReceiver (起動時評価) 専用の候補判定。
+     * 前セッションのスナップショットから候補を返す場合は、その場で
+     * 「この起動では消費済み」と記録し、同じ起動中に二度は返さない。
+     * (MainActivity 側の「アプリを開いた時の再開」は openResumePending
+     * マーカーで管理され、この消費とは切り離されている:
+     * そちらは {@link #resumeCandidatePkg} を使うので影響を受けない)
+     */
+    public static String resumeCandidatePkgForBoot(Context ctx) {
+        return resumeCandidateInternal(ctx, true);
+    }
+
+    /**
+     * 候補判定の本体 (v0.4.5 で BOOT_COUNT ベースに作り替え)。
+     *
+     * 1. 現在の保存状態が「再生中」で鮮度内なら、そのアプリが候補 (従来どおり)。
+     * 2. BOOT_COUNT が取得できる場合は、前セッションのスナップショットで判定する。
+     *    起動直後に復元セッションが一時停止で保存状態を上書きしても (2026-12-24 実機)、
+     *    スナップショットには「電源を切る前の最終状態」が残っている。
+     *    - スナップショットが「再生中」ならそのアプリが候補。
+     *      ユーザーが自分で一時停止してから電源を切った場合はスナップショットも
+     *      「一時停止」になるので候補にしない (従来の正しい挙動)。
+     *    - 鮮度 (12時間) チェックは、スナップショットの saved_at が現在時刻以下の
+     *      時だけ行う。saved_at が現在時刻より未来 = 起動直後の時計が巻き戻って
+     *      いた (2026-12-25 の AI BOX 実機では起動直後に 6月4日と表示された) 場合は
+     *      経過時間が測れないので、年齢不明として候補を認める。
+     *    - bootRoute の時は、候補を返したらこの起動での消費済みを記録する。
+     * 3. BOOT_COUNT が取得できない場合のみ、従来 (v0.3.6) の壁時計ロジックで
+     *    救済判定を行う (フォールバック)。
+     */
+    private static String resumeCandidateInternal(Context ctx, boolean bootRoute) {
         if (hasFreshPlayingState(ctx)) {
             String pkg = getLastPkg(ctx);
             return pkg == null || pkg.isEmpty() ? null : pkg;
         }
+        int bootCount = currentBootCount(ctx);
+        if (bootCount >= 0) {
+            SharedPreferences p = prefs(ctx);
+            // 今回の起動で取られたスナップショットだけを信用する。
+            // まだこの起動で保存が起きていない (BootReceiver が最初の保存より
+            // 先に評価した) 場合はスナップショットが前セッションのものではないので
+            // 使わない。その場合は現在の保存状態 (= 前セッションの最終状態そのもの) が
+            // 上の 1. で判定済みなので、ここで null を返して正しい。
+            if (!hasPrevBootState(ctx)) return null;
+            if (!wasPrevBootPlaying(ctx)) return null;
+            String prevPkg = getPrevBootPkg(ctx);
+            if (prevPkg == null || prevPkg.isEmpty()) return null;
+            if (bootRoute
+                    && p.getInt(KEY_PREV_BOOT_CONSUMED_COUNT, -1) == bootCount) {
+                return null; // この起動では既に消費済み
+            }
+            long prevSavedAt = getPrevBootSavedAt(ctx);
+            long now = System.currentTimeMillis();
+            if (prevSavedAt > 0 && prevSavedAt <= now
+                    && now - prevSavedAt > LAST_STATE_FRESH_MS) {
+                return null; // 時計が整合していて、かつ12時間を超えている
+            }
+            if (bootRoute) {
+                p.edit().putInt(KEY_PREV_BOOT_CONSUMED_COUNT, bootCount).commit();
+            }
+            return prevPkg;
+        }
+        // フォールバック: BOOT_COUNT が取得できない環境では従来の壁時計ロジック。
+        // 「最後に再生中と記録したのが今回の起動より前で鮮度内、かつ現在の保存状態が
+        // 今回の起動より後に書かれている」場合だけ、起動直後の上書きとみなして救済する。
         long playingAt = getLastPlayingAt(ctx);
         String playingPkg = getLastPlayingPkg(ctx);
         if (playingAt <= 0 || playingPkg == null || playingPkg.isEmpty()) return null;
@@ -293,6 +446,24 @@ public final class MusicSettings {
         if (playingAt >= bootAt) return null;
         if (getLastSavedAt(ctx) <= bootAt) return null;
         return playingPkg;
+    }
+
+    // ---- 起動時評価の重複防止 (v0.4.5) ----
+
+    /**
+     * BootReceiver の起動時評価を済ませた BOOT_COUNT を返す (未評価なら -1)。
+     * BOOT_COMPLETED と QUICKBOOT_POWERON の両方で発火しても、評価は
+     * 1起動につき1回だけにするための記録 (2026-12-25 実機で再開ログが
+     * 2件並んだ)。BOOT_COUNT が取得できない環境では常に -1 扱いで、
+     * 重複防止は効かない (従来動作のまま)。
+     */
+    public static int getBootEvaluatedCount(Context ctx) {
+        return prefs(ctx).getInt(KEY_BOOT_EVALUATED_COUNT, -1);
+    }
+
+    /** BootReceiver の起動時評価を済ませたことを記録する。 */
+    public static void markBootEvaluated(Context ctx, int bootCount) {
+        prefs(ctx).edit().putInt(KEY_BOOT_EVALUATED_COUNT, bootCount).commit();
     }
 
     // ---- 自分で一時停止した印 ----

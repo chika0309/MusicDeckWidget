@@ -11,8 +11,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 端末の起動完了を受けて、電源が切れる前に再生中だった音楽の再開を試みる。
  * - 「起動時の自動再開」が ON の時だけ
- * - 保存状態が「再生中」で、保存から12時間以内の時だけ
+ * - 再開候補がある時だけ (判定は MusicSettings.resumeCandidatePkgForBoot。
+ *   v0.4.5 から BOOT_COUNT ベース: 前セッションのスナップショットで
+ *   「電源を切る前は再生中だったか」を壁時計に依存せず判定する)
  * - 一時停止して終わった場合は何もしない
+ * - 評価は1起動につき1回だけ (BOOT_COMPLETED と QUICKBOOT_POWERON の
+ *   両方で発火しても、2回目は静かに return する)
  * 実際の起動→再生は LaunchPlayHelper が行い、失敗したら通知で保険をかける。
  */
 public class BootReceiver extends BroadcastReceiver {
@@ -26,19 +30,49 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
         final Context app = context.getApplicationContext();
+        // 起動時評価は1起動につき1回だけ (v0.4.5)。
+        // BOOT_COMPLETED と QUICKBOOT_POWERON の両方で発火するため、そのままだと
+        // 再開ログが2件並ぶ (2026-12-25 実機)。評価済みの BOOT_COUNT と同じなら
+        // ログも残さず静かに return する。BOOT_COUNT が取得できない環境では
+        // 重複防止は効かず、従来どおり両方で評価する。
+        // (MainActivity の「アプリを開いた時の再開」はこの記録とは無関係に動く)
+        int bootCount = MusicSettings.currentBootCount(app);
+        if (bootCount >= 0) {
+            if (MusicSettings.getBootEvaluatedCount(app) == bootCount) return;
+            MusicSettings.markBootEvaluated(app, bootCount);
+        }
         if (!MusicSettings.isBootResumeEnabled(app)) return;
-        // 再開候補の判定は v0.3.6 から resumeCandidatePkg に一本化。
-        // 起動直後に一時停止セッションが保存状態を上書きした場合も救済する。
-        final String candidate = MusicSettings.resumeCandidatePkg(app);
+        // 再開候補の判定は MusicSettings に一本化 (v0.4.5 で BOOT_COUNT ベース)。
+        // 起動直後に一時停止セッションが保存状態を上書きした場合も、
+        // 前セッションのスナップショットから救済する。
+        // BootReceiver 経路ではスナップショットの消費もここで行う。
+        final String candidate = MusicSettings.resumeCandidatePkgForBoot(app);
         if (candidate == null) {
-            // 試行しなかった理由も診断ログに残す (v0.3.2)
+            // 試行しなかった理由も診断ログに残す (v0.3.2)。
+            // v0.4.5: 前セッションのスナップショットも含めて実態に合わせる。
+            // 現在の保存状態が起動直後の上書きで「一時停止」でも、スナップショットが
+            // 「再生中」なら理由は一時停止ではなく鮮度切れ側になる。
             String reason;
-            if (MusicSettings.getLastSavedAt(app) <= 0) {
+            boolean hasCurrent = MusicSettings.getLastSavedAt(app) > 0;
+            boolean hasPrev = MusicSettings.hasPrevBootState(app);
+            long nowMs = System.currentTimeMillis();
+            // 「再生中だったのに鮮度切れで見送った」ケースの切り分け。
+            // 現在の保存状態が再生中で鮮度外れの場合と、スナップショットが
+            // 再生中で12時間を超えていた場合 (時計が整合している場合のみ判定できる)。
+            boolean currentStale = MusicSettings.wasLastPlaying(app) && hasCurrent
+                    && nowMs - MusicSettings.getLastSavedAt(app)
+                            > MusicSettings.LAST_STATE_FRESH_MS;
+            long prevSavedAt = MusicSettings.getPrevBootSavedAt(app);
+            boolean prevStale = hasPrev && MusicSettings.wasPrevBootPlaying(app)
+                    && prevSavedAt > 0 && prevSavedAt <= nowMs
+                    && nowMs - prevSavedAt > MusicSettings.LAST_STATE_FRESH_MS;
+            boolean playingButStale = currentStale || prevStale;
+            if (!hasCurrent && !hasPrev) {
                 reason = "再生していた記録がなかった";
-            } else if (!MusicSettings.wasLastPlaying(app)) {
-                reason = "一時停止で終わっていた";
-            } else {
+            } else if (playingButStale) {
                 reason = "再生の記録が古すぎた (12時間を超えていた)";
+            } else {
+                reason = "一時停止で終わっていた";
             }
             ResumeLog.recordSkip(app, ResumeLog.ROUTE_BOOT, "", reason);
             return;
