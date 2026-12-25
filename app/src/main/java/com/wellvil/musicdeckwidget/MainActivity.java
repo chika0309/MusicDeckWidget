@@ -104,6 +104,10 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         tvLyricsOffsetValue = findViewById(R.id.tv_lyrics_offset_value);
         tvResumeNotifStatus = findViewById(R.id.tv_resume_notif_status);
         tvResumeLog = findViewById(R.id.tv_resume_log);
+        findViewById(R.id.btn_clear_resume_log).setOnClickListener(v -> {
+            ResumeLog.clear(this);
+            refreshResumeLog();
+        });
         tvVersion = findViewById(R.id.tv_version);
         setupVersionLabel();
         layoutLyricsSection = findViewById(R.id.layout_lyrics_section);

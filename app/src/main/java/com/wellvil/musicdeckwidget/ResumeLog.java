@@ -129,6 +129,12 @@ public final class ResumeLog {
         save(ctx, a);
     }
 
+    /** 保存済みの記録をすべて消す (アプリ画面の「ログを削除」ボタン用、v0.4.2)。 */
+    public static void clear(Context ctx) {
+        if (ctx == null) return;
+        prefs(ctx).edit().remove(KEY_ENTRIES).apply();
+    }
+
     /** 保存済みの記録を新しい順にテキスト化する (アプリ画面表示用)。 */
     public static String formatForDisplay(Context ctx) {
         JSONArray arr = loadArray(prefs(ctx));

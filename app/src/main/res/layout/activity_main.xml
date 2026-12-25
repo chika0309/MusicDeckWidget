@@ -325,6 +325,13 @@
                 android:text="まだ記録がありません。"
                 android:textColor="#E4D9F5"
                 android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/btn_clear_resume_log"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="ログを削除" />
         </LinearLayout>
 
         <!-- ジャケット -->

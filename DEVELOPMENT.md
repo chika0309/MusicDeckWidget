@@ -1,4 +1,9 @@
-# MusicDeck Widget v0.4.1
+# MusicDeck Widget v0.4.2
+
+## v0.4.2 の変更点 (再開ログの削除ボタン)
+
+- アプリ画面の「再開ログ」欄に「ログを削除」ボタンを追加
+  (ResumeLog.clear()、ユーザー要望 2026-12-25)。
 
 ## v0.4.1 の変更点 (ワイド表示「オーバーラップ」パターン)
 
@@ -355,7 +360,7 @@ Gradle デーモンが使えない環境向けに手動パイプラインを用�
 
 ```bash
 ./build-manual.sh   # aapt2 -> javac -> d8 -> zipalign -> apksigner
-# 成果物: MusicDeckWidget-v0.4.1.apk (署名鍵は build-manual/debug.keystore に保持)
+# 成果物: MusicDeckWidget-v0.4.2.apk (署名鍵は build-manual/debug.keystore に保持)
 ```
 
 ## v0.3.6 の変更点 (一時停止保存の猶予と、起動直後の上書き救済)
