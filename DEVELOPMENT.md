@@ -1,4 +1,18 @@
-# MusicDeck Widget v0.4.3
+# MusicDeck Widget v0.4.4
+
+## v0.4.4 の変更点 (背景の不透明度設定を追加)
+
+- 姉妹アプリ WeatherDeck と操作感を揃えるため、「背景の不透明度」
+  スライダー (0〜100%、既定 100%) を設定に追加した
+  (`MusicSettings.bg_alpha_pct`、キー名・範囲・既定値は WeatherDeck と同一)。
+- 設定 UI はワイド表示のパターンの直下: ラベル「背景の不透明度: N%」
+  (tv_bg_value) ＋ SeekBar (sb_bg)。ドラッグ中はラベルだけ更新し、
+  離した時に保存＋ MusicUpdater.updateAll で全ウィジェット再描画する。
+- 描画は角丸を保つため Bitmap 方式にした: ウィジェット3レイアウト
+  (wide / wide_overlay / compact) のルートから @drawable/bg_widget を外し、
+  最初の子に ImageView (iv_bg、fitXY) を追加。MusicUpdater がベース色
+  rgb(36,27,51)・alpha = 設定% × 255/100・角の丸みは短辺の約9% の
+  角丸 Bitmap (ワイド 480x240 / コンパクト 480x160) を生成して差し込む。
 
 ## v0.4.3 の変更点 (再開用保存の同期書き込み化)
 

@@ -228,6 +228,30 @@
                 android:textSize="11sp" />
 
             <TextView
+                android:id="@+id/tv_bg_value"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="背景の不透明度: 100%"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/sb_bg"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:max="100" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="ウィジェットの背景の濃さです。100% が通常の濃さで、小さくすると背景が透けてホーム画面の壁紙が見えます。ワイド・コンパクトの両方に適用されます。"
+                android:textColor="#E4D9F5"
+                android:textSize="11sp" />
+
+            <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
@@ -278,7 +302,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:text=""
+                android:text="MusicDeck Widget v0.4.4"
                 android:textColor="#8F7FB5"
                 android:textSize="11sp" />
         </LinearLayout>

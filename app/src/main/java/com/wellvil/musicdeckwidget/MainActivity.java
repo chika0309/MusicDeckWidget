@@ -40,6 +40,8 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
     private Switch swOtherApps;
     private Switch swLyrics;
     private android.widget.RadioGroup rgWideLayout;
+    private TextView tvBgValue;
+    private SeekBar sbBg;
     private Button btnLyricsOffsetMinus;
     private Button btnLyricsOffsetPlus;
     private TextView tvLyricsOffsetValue;
@@ -99,6 +101,8 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         swOtherApps = findViewById(R.id.sw_other_apps);
         swLyrics = findViewById(R.id.sw_lyrics);
         rgWideLayout = findViewById(R.id.rg_wide_layout);
+        tvBgValue = findViewById(R.id.tv_bg_value);
+        sbBg = findViewById(R.id.sb_bg);
         btnLyricsOffsetMinus = findViewById(R.id.btn_lyrics_offset_minus);
         btnLyricsOffsetPlus = findViewById(R.id.btn_lyrics_offset_plus);
         tvLyricsOffsetValue = findViewById(R.id.tv_lyrics_offset_value);
@@ -261,6 +265,28 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         rgWideLayout.setOnCheckedChangeListener((group, checkedId) -> {
             MusicSettings.setWideLayout(this, checkedId == R.id.rb_wide_overlay ? 1 : 0);
             MusicUpdater.updateAll(this);
+        });
+
+        // 背景の不透明度 (v0.4.4): ドラッグ中はラベルだけ更新し、
+        // 離した時に保存＋全ウィジェット再描画する (WeatherDeck と同じ操作感)
+        int bgPct = MusicSettings.getBgAlphaPct(this);
+        sbBg.setProgress(bgPct);
+        tvBgValue.setText("背景の不透明度: " + bgPct + "%");
+        sbBg.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                tvBgValue.setText("背景の不透明度: " + progress + "%");
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar sb) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {
+                MusicSettings.setBgAlphaPct(MainActivity.this, sb.getProgress());
+                MusicUpdater.updateAll(MainActivity.this);
+            }
         });
 
         // 歌詞のタイミング調整 (v0.3.2): −/+ で 0.5秒ずつ、-5.0〜+5.0秒

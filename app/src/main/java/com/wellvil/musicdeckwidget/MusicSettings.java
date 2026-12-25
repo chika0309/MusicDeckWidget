@@ -11,6 +11,7 @@ import android.os.SystemClock;
  * - 音声割り込み後の自動再開 ON/OFF
  * - 「その他のアプリも対象にする」ON/OFF (v0.2.2、既定 OFF)
  * - 歌詞のタイミング調整オフセット (v0.3.2、-5.0〜+5.0秒、既定 0)
+ * - 背景の不透明度 (v0.4.4、0〜100%、既定 100%。姉妹アプリ WeatherDeck と操作感を揃えた)
  * - 最後に再生していたか (起動時再開の判定用)
  * - 自分で一時停止した時刻 (見張り役の誤作動防止用)
  * - 起動時再開の保留フラグ (リスナーサービス接続時の保険用)
@@ -32,6 +33,7 @@ public final class MusicSettings {
     private static final String KEY_INCLUDE_OTHER_APPS = "include_other_apps";
     private static final String KEY_LYRICS_ENABLED = "lyrics_enabled";
     private static final String KEY_WIDE_LAYOUT = "wide_layout";   // 0=標準 1=オーバーラップ (v0.4.1)
+    private static final String KEY_BG_ALPHA_PCT = "bg_alpha_pct"; // 背景の不透明度 % (v0.4.4)
     private static final String KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms";
     private static final String KEY_LAST_PLAYING = "last_playing";
     private static final String KEY_LAST_PKG = "last_pkg";
@@ -159,6 +161,26 @@ public final class MusicSettings {
 
     public static void setWideLayout(Context ctx, int layout) {
         prefs(ctx).edit().putInt(KEY_WIDE_LAYOUT, layout == 1 ? 1 : 0).apply();
+    }
+
+    // ---- 背景の不透明度 (v0.4.4) ----
+
+    /**
+     * ウィジェット背景の不透明度 (0〜100%、既定 100%)。
+     * WeatherDeck の「背景の不透明度」スライダーと同じキー名・範囲・既定値で、
+     * 3アプリの操作感を揃える。描画は MusicUpdater が角丸 Bitmap に変換して行う。
+     */
+    public static int getBgAlphaPct(Context ctx) {
+        int pct = prefs(ctx).getInt(KEY_BG_ALPHA_PCT, 100);
+        if (pct < 0) return 0;
+        if (pct > 100) return 100;
+        return pct;
+    }
+
+    public static void setBgAlphaPct(Context ctx, int pct) {
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        prefs(ctx).edit().putInt(KEY_BG_ALPHA_PCT, pct).apply();
     }
 
     // ---- 歌詞のタイミング調整 (v0.3.2) ----

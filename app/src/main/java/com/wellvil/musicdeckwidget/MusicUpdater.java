@@ -6,7 +6,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.widget.RemoteViews;
 
 /**
@@ -44,9 +47,32 @@ public final class MusicUpdater {
         }
     }
 
+    /**
+     * ウィジェット背景の角丸 Bitmap (v0.4.4)。
+     * ベース色は従来の @drawable/bg_widget (#241B33) と同じ rgb(36,27,51) で、
+     * alpha だけを設定 (背景の不透明度 %) から決める。角の丸みは短辺の約9%
+     * (従来の 14dp 角丸に相当する見た目)。fitXY で全面に引き伸ばされるため、
+     * サイズはアスペクト比の目安として ワイド 480x240 / コンパクト 480x160。
+     */
+    private static Bitmap bgBitmap(boolean wide, int alphaPct) {
+        int w = 480;
+        int h = wide ? 240 : 160;
+        int alpha = Math.round(alphaPct * 255f / 100f);
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.argb(alpha, 36, 27, 51));
+        float radius = Math.min(w, h) * 0.09f;
+        canvas.drawRoundRect(new RectF(0, 0, w, h), radius, radius, paint);
+        return bmp;
+    }
+
     private static RemoteViews buildViews(Context ctx, int layoutId, boolean wide,
                                           boolean overlay, MediaHub.Snapshot s) {
         RemoteViews v = new RemoteViews(ctx.getPackageName(), layoutId);
+
+        // 背景 (v0.4.4): 不透明度設定を反映した角丸 Bitmap を3レイアウト共通で差し込む
+        v.setImageViewBitmap(R.id.iv_bg, bgBitmap(wide, MusicSettings.getBgAlphaPct(ctx)));
 
         // 本体タップはアプリ画面を開く
         Intent openApp = new Intent(ctx, MainActivity.class)
