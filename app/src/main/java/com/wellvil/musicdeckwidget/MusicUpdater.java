@@ -87,6 +87,11 @@ public final class MusicUpdater {
             v.setImageViewResource(R.id.img_art, R.drawable.ic_art_placeholder);
         }
 
+        // セッションが無い時に表示上の対象となるアプリ (既定アプリ)。
+        // 下の「セッションが無い時」表示と、再生ボタンの直接起動 (v0.4.8) で使う
+        String defPkg = MusicSettings.getDefaultPkg(ctx);
+        boolean canLaunch = !defPkg.isEmpty();
+
         if (s.hasSession) {
             String title = s.title.isEmpty() ? "(曲名なし)" : s.title;
             v.setTextViewText(R.id.tv_title, title);
@@ -144,8 +149,6 @@ public final class MusicUpdater {
         } else {
             // セッションが無い時。既定アプリが指定されていれば
             // 再生ボタンで「起動して再生」できることを案内し、ボタンを有効見た目にする
-            String defPkg = MusicSettings.getDefaultPkg(ctx);
-            boolean canLaunch = !defPkg.isEmpty();
             String defLabel = canLaunch ? MediaHub.labelFor(ctx, defPkg) : "";
             int disabled = Color.parseColor("#6E6191");
             if (wide) {
@@ -175,7 +178,18 @@ public final class MusicUpdater {
         }
 
         // 操作ボタン
-        v.setOnClickPendingIntent(R.id.btn_play, controlIntent(ctx, ControlReceiver.ACTION_PLAY_PAUSE, 1));
+        // 再生ボタン: セッションがある時は従来どおり ControlReceiver 経由の
+        // 再生/一時停止トグル。セッションが無い時だけ (v0.4.8)、対象アプリ
+        // (既定アプリ) を直接開くボタンに差し替える。遷移先は自アプリの
+        // 中継 Activity (WidgetLaunchActivity) で、PendingIntent.getActivity を
+        // ランチャーが送るためバックグラウンド起動制限を受けず、タップ後に
+        // 中継側で再開マーカーを立ててからフォアグラウンド経路で起動と
+        // 再生まで行う。セッションが現れれば次回描画から通常のボタンに戻る。
+        if (!s.hasSession && canLaunch && LaunchPlayHelper.isLaunchable(ctx, defPkg)) {
+            v.setOnClickPendingIntent(R.id.btn_play, widgetLaunchIntent(ctx, defPkg));
+        } else {
+            v.setOnClickPendingIntent(R.id.btn_play, controlIntent(ctx, ControlReceiver.ACTION_PLAY_PAUSE, 1));
+        }
         v.setOnClickPendingIntent(R.id.btn_next, controlIntent(ctx, ControlReceiver.ACTION_NEXT, 2));
         if (wide) {
             v.setOnClickPendingIntent(R.id.btn_prev, controlIntent(ctx, ControlReceiver.ACTION_PREV, 3));
@@ -186,6 +200,20 @@ public final class MusicUpdater {
     private static PendingIntent controlIntent(Context ctx, String action, int requestCode) {
         Intent i = new Intent(ctx, ControlReceiver.class).setAction(action);
         return PendingIntent.getBroadcast(ctx, requestCode, i, pendingFlags());
+    }
+
+    /**
+     * セッションが無い時の再生ボタン用 PendingIntent (v0.4.8)。
+     * 遷移先は対象アプリではなく自アプリの中継 Activity
+     * (WidgetLaunchActivity) で、対象パッケージは Extra で渡す。
+     * ウィジェットホストが送る getActivity なので、中継 Activity は
+     * ユーザーのタップを起点にフォアグラウンドで起動できる。
+     */
+    private static PendingIntent widgetLaunchIntent(Context ctx, String targetPkg) {
+        Intent i = new Intent(ctx, WidgetLaunchActivity.class)
+                .putExtra(WidgetLaunchActivity.EXTRA_TARGET_PKG, targetPkg)
+                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return PendingIntent.getActivity(ctx, 11, i, pendingFlags());
     }
 
     private static int pendingFlags() {

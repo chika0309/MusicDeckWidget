@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.media.session.MediaController;
 import android.media.session.PlaybackState;
 import android.os.SystemClock;
+import android.view.KeyEvent;
 
 /**
  * 「対象アプリを起動 → セッションが現れるまで待つ → 再生を送る」シーケンス。
@@ -33,6 +34,12 @@ public final class LaunchPlayHelper {
      *  起動時再開 (60秒) だけを対象にし、通常経路 (12秒) では従来どおり
      *  最後にだけ出すための線引き。 */
     private static final long EARLY_NOTIFY_MIN_TIMEOUT_MS = 30_000;
+    /** メディアボタンをもう一度送る経過時間 (v0.4.8)。初回は起動試行の
+     *  直後に送り、セッションが現れないままこの時間が過ぎたら再送する。
+     *  startActivity と違いブロードキャストはバックグラウンド起動制限の
+     *  対象外で、車のステアリング操作や BT ヘッドセットの再生ボタンと
+     *  同じ経路で対象アプリを起こせる可能性がある。 */
+    private static final long MEDIA_BUTTON_RETRY_AT_MS = 15_000;
     /** 同時実行ガードが残り続ける上限の既定値。実際の上限は実行ごとに
      *  「ポーリング上限 + 余裕」で決める (延長シーケンス中も二重実行を防ぐため)。 */
     private static final long RUN_GUARD_MS = 30_000;
@@ -182,6 +189,38 @@ public final class LaunchPlayHelper {
         }
     }
 
+    /**
+     * 対象アプリ宛てのメディアボタン (再生) を送る (v0.4.8)。
+     * ACTION_MEDIA_BUTTON に KEYCODE_MEDIA_PLAY の KeyEvent を載せ、
+     * setPackage で対象アプリだけに届ける明示的ブロードキャスト。
+     * 車のステアリング操作や BT ヘッドセットの再生ボタンと同じ仕組みで、
+     * Spotify 等はこれを受けて起動し再生を始めることがある。
+     * startActivity がバックグラウンド起動制限で無言で破棄される端末
+     * (AI BOX 実機) でも、ブロードキャスト自体は制限を受けない。
+     * 実物のボタン操作に倣って ACTION_DOWN → ACTION_UP の順に送る。
+     * 送れたら attempt.mediaButtonSent に記録する。端末によっては
+     * レシーバーが公開されておらず届かないこともあるが、その場合は
+     * 何も起きないだけで害はない。
+     */
+    private static void sendMediaPlayButton(Context app, String targetPkg,
+                                            ResumeLog.Attempt attempt) {
+        try {
+            Intent down = new Intent(Intent.ACTION_MEDIA_BUTTON);
+            down.setPackage(targetPkg);
+            down.putExtra(Intent.EXTRA_KEY_EVENT,
+                    new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY));
+            app.sendBroadcast(down);
+            Intent up = new Intent(Intent.ACTION_MEDIA_BUTTON);
+            up.setPackage(targetPkg);
+            up.putExtra(Intent.EXTRA_KEY_EVENT,
+                    new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY));
+            app.sendBroadcast(up);
+            if (attempt != null) attempt.mediaButtonSent = true;
+        } catch (RuntimeException e) {
+            // 保護ブロードキャスト扱い等で送れない端末では諦める
+        }
+    }
+
     private static void runSequence(Context app, Context launchCtx, String targetPkg,
                                     boolean notifyOnFail,
                                     long pollTimeoutMs, ResumeLog.Attempt attempt) {
@@ -210,6 +249,10 @@ public final class LaunchPlayHelper {
 
         // 対象アプリを起動する (初回)
         tryLaunch(launchCtx, targetPkg, attempt);
+        // v0.4.8: 起動試行の直後にメディアボタン (再生) も送る。
+        // startActivity が届かない端末でも、こちらの経路で対象アプリが
+        // 起きて再生を始めることがある。
+        sendMediaPlayButton(app, targetPkg, attempt);
 
         // セッションが現れるまでポーリング (上限は呼び出し側が指定。通常約12秒 / 起動時再開は約60秒)
         // 注意: ここでは controllerForPackage で「対象アプリのセッションそのもの」を待つ。
@@ -217,7 +260,9 @@ public final class LaunchPlayHelper {
         // play を送る対象としては有効なので、空セッション判定はここでは行わない (v0.3.1)。
         // v0.4.7: ポーリング中は起動リトライ (LAUNCH_RETRY_AT_SEC) と、
         // 起動時再開のみ保険通知の前倒し (EARLY_NOTIFY_AT_MS) を行う。
+        // v0.4.8: あわせてメディアボタンの再送 (MEDIA_BUTTON_RETRY_AT_MS) を行う。
         int retryIdx = 0;
+        boolean mediaButtonResent = false;
         boolean earlyNotified = false;
         boolean notified = false;
         long deadline = SystemClock.elapsedRealtime() + pollTimeoutMs;
@@ -259,6 +304,12 @@ public final class LaunchPlayHelper {
                         || !ResumeLog.LAUNCH_NO_INTENT.equals(attempt.launchResult)) {
                     tryLaunch(launchCtx, targetPkg, attempt);
                 }
+            }
+            // メディアボタンの再送 (v0.4.8): 初回送信で対象アプリの起動が
+            // 間に合わなかった場合に備え、15秒時点でもう一度だけ送る。
+            if (!mediaButtonResent && elapsedMs >= MEDIA_BUTTON_RETRY_AT_MS) {
+                mediaButtonResent = true;
+                sendMediaPlayButton(app, targetPkg, attempt);
             }
             // 保険通知の前倒し: 起動時再開 (長いポーリング) でセッションが
             // 現れないまま 15 秒過ぎたら、最後まで待たずに1回だけ出す

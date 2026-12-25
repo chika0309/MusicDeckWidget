@@ -29,6 +29,10 @@ public final class ResumeLog {
     /** 経路: アプリを開いた時 (MainActivity、v0.3.3)。裏側の再開が届かなかった場合に、
      *  保留マーカーが残っていればフォアグラウンドから試みた試行。 */
     public static final String ROUTE_APP_OPEN = "app_open";
+    /** 経路: ウィジェットの再生ボタン (v0.4.8)。セッションが無い時にボタンが
+     *  直接起動ボタンになっており、タップで WidgetLaunchActivity 経由で
+     *  フォアグラウンドから試みた試行。 */
+    public static final String ROUTE_WIDGET = "widget";
 
     /** アプリ起動の結果: まだ起動していない (既存セッションで完結した場合など)。 */
     public static final String LAUNCH_NONE = "none";
@@ -88,6 +92,9 @@ public final class ResumeLog {
         // 対象アプリの起動を試した回数 (v0.4.7)。初回起動 + ポーリング中の
         // リトライの合計。既存セッションで完結した場合は 0。
         public int launchAttempts = 0;
+        // 対象アプリ宛てのメディアボタン (再生) ブロードキャストを送ったか
+        // (v0.4.8)。startActivity が届かない端末向けの、別経路の起動試行。
+        public boolean mediaButtonSent = false;
         public boolean sessionFound = false;
         public long sessionFoundSec = -1;
         public boolean playSent = false;
@@ -157,6 +164,7 @@ public final class ResumeLog {
             o.put("targetPkg", a.targetPkg == null ? "" : a.targetPkg);
             o.put("launch", a.launchResult);
             o.put("launchCount", a.launchAttempts);
+            o.put("mediaButton", a.mediaButtonSent);
             o.put("found", a.sessionFound);
             o.put("foundSec", a.sessionFoundSec);
             o.put("play", a.playSent);
@@ -307,6 +315,12 @@ public final class ResumeLog {
                 sb.append("見つからなかった");
             }
             sb.append("\n");
+            // メディアボタン送信 (v0.4.8)。キーが無い古い記録では出さない。
+            if (o.has("mediaButton")) {
+                sb.append("メディアボタン: ")
+                        .append(o.optBoolean("mediaButton", false) ? "送った" : "送っていない");
+                sb.append("\n");
+            }
             sb.append("再生送信: ").append(o.optBoolean("play", false) ? "送った" : "していない");
             sb.append("\n");
             sb.append("保険通知: ");
@@ -327,6 +341,7 @@ public final class ResumeLog {
         if (ROUTE_LISTENER.equals(route)) return "アプリの接続時";
         if (ROUTE_NOTIFICATION.equals(route)) return "通知タップ";
         if (ROUTE_APP_OPEN.equals(route)) return "アプリを開いた時";
+        if (ROUTE_WIDGET.equals(route)) return "ウィジェットのボタン";
         return route;
     }
 

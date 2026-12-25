@@ -19,7 +19,7 @@ sed 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|<ma
 $BT/aapt2 link -o build-manual/app-unsigned.apk -I "$ANDROID_JAR" \
   --manifest build-manual/AndroidManifest.xml \
   --java build-manual/gen --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 19 --version-name 0.4.7 build-manual/compiled/res.zip
+  --version-code 20 --version-name 0.4.8 build-manual/compiled/res.zip
 $JAVA_HOME/bin/javac -encoding UTF-8 -cp "$ANDROID_JAR" -d build-manual/classes \
   $(find app/src/main/java build-manual/gen -name '*.java')
 $JAVA_HOME/bin/java -cp $BT/lib/d8.jar com.android.tools.r8.D8 \
@@ -32,5 +32,5 @@ if [ ! -f build-manual/debug.keystore ]; then
     -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=wellvil,C=JP" >/dev/null 2>&1
 fi
 $BT/apksigner sign --ks build-manual/debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --out MusicDeckWidget-v0.4.7.apk build-manual/app-aligned.apk
-echo "Built: MusicDeckWidget-v0.4.7.apk"
+  --out MusicDeckWidget-v0.4.8.apk build-manual/app-aligned.apk
+echo "Built: MusicDeckWidget-v0.4.8.apk"

@@ -48,6 +48,18 @@
             </intent-filter>
         </activity>
 
+        <!-- v0.4.8: ウィジェットの再生ボタン (セッションが無い時) の中継先。
+             不可視 (半透明・タッチ素通り) で、タップ後に再開マーカーを立てて
+             フォアグラウンドから対象アプリの起動と再生を行う。
+             PendingIntent は自アプリが作るものだけだが、遷移先として
+             ランチャーから起動されるため exported にしておく
+             (受け取るのは自アプリで検証済みの対象パッケージ名のみ)。 -->
+        <activity
+            android:name=".WidgetLaunchActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- 他アプリのメディアセッションへ接続するための通知リスナー -->
         <service
             android:name=".MediaListenerService"
