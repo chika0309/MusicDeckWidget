@@ -207,8 +207,11 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
             target = MusicSettings.getDefaultPkg(this);
         }
         if (target != null && !target.isEmpty()) {
-            // 通知タップ経路も起動時自動再開の試行として診断ログに残す (v0.3.2)
-            LaunchPlayHelper.startSequence(this, target, false, null,
+            // 通知タップ経路も起動時自動再開の試行として診断ログに残す (v0.3.2)。
+            // v0.4.7: 画面が前面にあるので、対象アプリの起動には Activity の
+            // Context を使うフォアグラウンド経路で実行する (アプリケーション
+            // Context 経由だとバックグラウンド起動とみなされる恐れがある)。
+            LaunchPlayHelper.startSequenceFromForeground(this, target, false, null,
                     LaunchPlayHelper.POLL_TIMEOUT_MS,
                     ResumeLog.beginAttempt(this, ResumeLog.ROUTE_NOTIFICATION));
         }
@@ -430,7 +433,12 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         // 失敗しても保険通知は出し直さない (ユーザーが目の前にいるので、
         // そのまま画面の再生ボタンで続けられる。保険通知は裏側の試行で
         // 既に出ている)。
-        LaunchPlayHelper.startSequence(this, target, false, null,
+        // v0.4.7: 対象アプリの起動は Activity の Context から行う
+        // フォアグラウンド経路を使うことを明示する。以前は startSequence が
+        // 内部でアプリケーション Context に置き換えていたため、画面が前面に
+        // あってもバックグラウンド起動扱いで無言で破棄される恐れがあった。
+        // 起動試行は ROUTE_APP_OPEN の Attempt として再開ログに残る。
+        LaunchPlayHelper.startSequenceFromForeground(this, target, false, null,
                 LaunchPlayHelper.POLL_TIMEOUT_MS,
                 ResumeLog.beginAttempt(this, ResumeLog.ROUTE_APP_OPEN));
     }

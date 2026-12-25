@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   壁時計に依存せず判定する。v0.4.6 から起動検出は boot_seq ベース)
  * - 一時停止して終わった場合は何もしない
  * - 評価は1起動につき1回だけ (BOOT_COMPLETED と QUICKBOOT_POWERON の
- *   両方で発火しても、2回目は静かに return する)
+ *   両方で発火しても、2回目は静かに return する。ただし v0.4.7 からは、
+ *   重複時でも再開候補があれば保険マーカーだけは立ててから return する)
  * 実際の起動→再生は LaunchPlayHelper が行い、失敗したら通知で保険をかける。
  */
 public class BootReceiver extends BroadcastReceiver {
@@ -39,7 +40,21 @@ public class BootReceiver extends BroadcastReceiver {
         // 再開ログが2件並ぶ (2026-12-25 実機)。評価済みなら
         // ログも残さず静かに return する。
         // (MainActivity の「アプリを開いた時の再開」はこの記録とは無関係に動く)
-        if (MusicSettings.isBootEvaluationDuplicate(app)) return;
+        if (MusicSettings.isBootEvaluationDuplicate(app)) {
+            // v0.4.7: 重複発火で起動試行を見送る場合でも、再開候補があれば
+            // 保険マーカー (保留フラグ + アプリを開いた時の再開マーカー) だけは
+            // 立ててから return する。最初の評価が候補なしで終わっていたり、
+            // 別の再開処理と競合して起動試行が届かなかったりした場合でも、
+            // アプリを開いた時の再開経路が確実に働くようにするため。
+            // 判定は消費しない版 (resumeCandidatePkg) を使い、スナップショットの
+            // 消費やログ記録は行わない (二重記録を避ける)。
+            if (MusicSettings.isBootResumeEnabled(app)
+                    && MusicSettings.resumeCandidatePkg(app) != null) {
+                MusicSettings.setPendingResume(app);
+                MusicSettings.setOpenResumePending(app);
+            }
+            return;
+        }
         MusicSettings.markBootEvaluated(app);
         if (!MusicSettings.isBootResumeEnabled(app)) return;
         // 再開候補の判定は MusicSettings に一本化 (v0.4.6 で boot_seq ベース)。
@@ -78,7 +93,11 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
 
-        // リスナーサービス接続時の保険用に保留フラグを立てる
+        // リスナーサービス接続時の保険用に保留フラグを立てる。
+        // v0.4.7: この2つのマーカーは startSequence より前に立てるのが大事。
+        // 別の再開処理が実行中で起動試行が見送られた ("別の再開処理が
+        // 実行中だった") 場合でも、マーカーが残っていれば後からアプリを
+        // 開いた時に再開できる。
         MusicSettings.setPendingResume(app);
         // アプリを開いた時の再開用マーカーも立てる (v0.3.3)。
         // 裏側の試行 (ここ + リスナー接続時) が端末のバックグラウンド起動制限で

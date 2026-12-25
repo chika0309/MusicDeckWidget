@@ -19,6 +19,20 @@ public final class LaunchPlayHelper {
      *  接続や対象アプリの起動が遅れるため、長めに待つ。 */
     public static final long POLL_TIMEOUT_BOOT_MS = 60_000;
     private static final long POLL_INTERVAL_MS = 1_000;
+    /** 起動リトライを行う経過秒 (開始時点の初回起動に加えた追加試行、v0.4.7)。
+     *  起動直後はバックグラウンドからの startActivity が無言で破棄されたり、
+     *  システムの混雑で起動が届かなかったりするため、セッションが現れない
+     *  間は間隔を空けて複数回試す (2026-12-25 AI BOX 実機で、起動1回では
+     *  60秒待ってもセッションが現れなかった)。 */
+    private static final long[] LAUNCH_RETRY_AT_SEC = {8, 20, 35};
+    /** 保険通知を前倒しする経過時間 (v0.4.7)。起動時再開の長いポーリングでは、
+     *  セッションが現れないままこの時間が過ぎたら、最後まで待たずに
+     *  保険通知を1回だけ出す (ユーザーが早く気づいて手動で開けるように)。 */
+    private static final long EARLY_NOTIFY_AT_MS = 15_000;
+    /** 前倒し通知の対象とするポーリング上限の下限 (v0.4.7)。
+     *  起動時再開 (60秒) だけを対象にし、通常経路 (12秒) では従来どおり
+     *  最後にだけ出すための線引き。 */
+    private static final long EARLY_NOTIFY_MIN_TIMEOUT_MS = 30_000;
     /** 同時実行ガードが残り続ける上限の既定値。実際の上限は実行ごとに
      *  「ポーリング上限 + 余裕」で決める (延長シーケンス中も二重実行を防ぐため)。 */
     private static final long RUN_GUARD_MS = 30_000;
@@ -64,6 +78,36 @@ public final class LaunchPlayHelper {
                                      final boolean notifyOnFail, final Runnable onDone,
                                      final long pollTimeoutMs,
                                      final ResumeLog.Attempt attempt) {
+        startInternal(ctx, null, targetPkg, notifyOnFail, onDone, pollTimeoutMs, attempt);
+    }
+
+    /**
+     * フォアグラウンド文脈 (Activity) からの開始経路 (v0.4.7)。
+     * アプリを開いた時の再開・通知タップ経路 (MainActivity) から使う。
+     * 対象アプリの起動 (startActivity) には渡された Activity の Context を
+     * そのまま使う。アプリケーション Context 経由だと、画面が前面にある
+     * 状況でもバックグラウンド起動とみなされ、起動が無言で破棄される
+     * 恐れがあるため。Activity への参照はシーケンス実行中 (ポーリング
+     * 上限まで) だけ保持し、画面が先に閉じられた場合の起動失敗は
+     * tryLaunch 側で例外として記録される。
+     */
+    public static void startSequenceFromForeground(Context ctx, final String targetPkg,
+                                                   final boolean notifyOnFail,
+                                                   final Runnable onDone,
+                                                   final long pollTimeoutMs,
+                                                   final ResumeLog.Attempt attempt) {
+        startInternal(ctx, ctx, targetPkg, notifyOnFail, onDone, pollTimeoutMs, attempt);
+    }
+
+    /**
+     * 開始処理の本体。launchCtx が null でない場合は対象アプリの起動に
+     * その Context を使い、null の場合はアプリケーション Context を使う。
+     */
+    private static void startInternal(Context ctx, final Context launchCtx,
+                                      final String targetPkg,
+                                      final boolean notifyOnFail, final Runnable onDone,
+                                      final long pollTimeoutMs,
+                                      final ResumeLog.Attempt attempt) {
         if (ctx == null || targetPkg == null || targetPkg.isEmpty()) {
             if (attempt != null && ctx != null) {
                 attempt.targetPkg = targetPkg == null ? "" : targetPkg;
@@ -91,9 +135,12 @@ public final class LaunchPlayHelper {
             runningGuardMs = Math.max(RUN_GUARD_MS, pollTimeoutMs + RUN_GUARD_MS);
         }
         final Context app = ctx.getApplicationContext();
+        // 起動に使う Context: フォアグラウンド経路では呼び出し元の Activity を
+        // 優先し、それ以外はアプリケーション Context (v0.4.7)
+        final Context launch = launchCtx != null ? launchCtx : app;
         Thread t = new Thread(() -> {
             try {
-                runSequence(app, targetPkg, notifyOnFail, pollTimeoutMs, attempt);
+                runSequence(app, launch, targetPkg, notifyOnFail, pollTimeoutMs, attempt);
             } finally {
                 synchronized (LOCK) {
                     running = false;
@@ -109,7 +156,34 @@ public final class LaunchPlayHelper {
         startSequence(ctx, targetPkg, notifyOnFail, null);
     }
 
-    private static void runSequence(Context app, String targetPkg, boolean notifyOnFail,
+    /**
+     * 対象アプリの起動を1回試す (v0.4.7 で切り出し)。
+     * 試行回数を attempt.launchAttempts に数え、結果 (最後の試行のもの) を
+     * attempt.launchResult に残す。startActivity は例外ではなく無言で
+     * 破棄されることもあるため、戻り値は「送れたかどうか」までで、
+     * 最終的な成否はセッション出現で判定する。
+     */
+    private static void tryLaunch(Context launchCtx, String targetPkg,
+                                  ResumeLog.Attempt attempt) {
+        if (attempt != null) attempt.launchAttempts++;
+        try {
+            Intent launch = launchCtx.getPackageManager()
+                    .getLaunchIntentForPackage(targetPkg);
+            if (launch == null) {
+                if (attempt != null) attempt.launchResult = ResumeLog.LAUNCH_NO_INTENT;
+                return;
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            launchCtx.startActivity(launch);
+            if (attempt != null) attempt.launchResult = ResumeLog.LAUNCH_OK;
+        } catch (RuntimeException e) {
+            // バックグラウンドからの画面起動が制限された場合など
+            if (attempt != null) attempt.launchResult = ResumeLog.LAUNCH_EXCEPTION;
+        }
+    }
+
+    private static void runSequence(Context app, Context launchCtx, String targetPkg,
+                                    boolean notifyOnFail,
                                     long pollTimeoutMs, ResumeLog.Attempt attempt) {
         long startedElapsed = SystemClock.elapsedRealtime();
         if (attempt != null) attempt.targetPkg = targetPkg;
@@ -134,30 +208,18 @@ public final class LaunchPlayHelper {
             return;
         }
 
-        // 対象アプリを起動する
-        boolean launched = false;
-        try {
-            Intent launch = app.getPackageManager().getLaunchIntentForPackage(targetPkg);
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                app.startActivity(launch);
-                launched = true;
-                if (attempt != null) attempt.launchResult = ResumeLog.LAUNCH_OK;
-            } else {
-                if (attempt != null) attempt.launchResult = ResumeLog.LAUNCH_NO_INTENT;
-            }
-        } catch (RuntimeException e) {
-            // バックグラウンドからの画面起動が制限された場合など。
-            // startActivity は例外ではなく無言で破棄されることもあるため、
-            // 最終的な成否はセッション出現で判定する。
-            launched = false;
-            if (attempt != null) attempt.launchResult = ResumeLog.LAUNCH_EXCEPTION;
-        }
+        // 対象アプリを起動する (初回)
+        tryLaunch(launchCtx, targetPkg, attempt);
 
         // セッションが現れるまでポーリング (上限は呼び出し側が指定。通常約12秒 / 起動時再開は約60秒)
         // 注意: ここでは controllerForPackage で「対象アプリのセッションそのもの」を待つ。
         // 起動直後のアプリはメタデータ空のセッションを先に作ることがあるが、
         // play を送る対象としては有効なので、空セッション判定はここでは行わない (v0.3.1)。
+        // v0.4.7: ポーリング中は起動リトライ (LAUNCH_RETRY_AT_SEC) と、
+        // 起動時再開のみ保険通知の前倒し (EARLY_NOTIFY_AT_MS) を行う。
+        int retryIdx = 0;
+        boolean earlyNotified = false;
+        boolean notified = false;
         long deadline = SystemClock.elapsedRealtime() + pollTimeoutMs;
         while (SystemClock.elapsedRealtime() < deadline) {
             try {
@@ -186,11 +248,36 @@ public final class LaunchPlayHelper {
                 completeLog(app, attempt, "見送り: 他の音楽が再生を始めたため中断した");
                 return;
             }
+            long elapsedMs = SystemClock.elapsedRealtime() - startedElapsed;
+            // 起動リトライ: セッションが現れないまま所定の経過時間に達したら
+            // もう一度起動を試す (v0.4.7)。起動インテント自体が無い場合は
+            // 繰り返しても無駄なので試さない。
+            if (retryIdx < LAUNCH_RETRY_AT_SEC.length
+                    && elapsedMs >= LAUNCH_RETRY_AT_SEC[retryIdx] * 1000) {
+                retryIdx++;
+                if (attempt == null
+                        || !ResumeLog.LAUNCH_NO_INTENT.equals(attempt.launchResult)) {
+                    tryLaunch(launchCtx, targetPkg, attempt);
+                }
+            }
+            // 保険通知の前倒し: 起動時再開 (長いポーリング) でセッションが
+            // 現れないまま 15 秒過ぎたら、最後まで待たずに1回だけ出す
+            // (v0.4.7)。その後セッションが現れて成功しても通知は残るが、
+            // タップ側の再開判定で二重再生にはならない。最後の失敗時には
+            // earlyNotified を見て二重に出さない。
+            if (!earlyNotified && notifyOnFail
+                    && pollTimeoutMs >= EARLY_NOTIFY_MIN_TIMEOUT_MS
+                    && elapsedMs >= EARLY_NOTIFY_AT_MS) {
+                earlyNotified = true;
+                if (ResumeNotifier.post(app)) {
+                    notified = true;
+                    if (attempt != null) attempt.notified = true;
+                }
+            }
         }
 
         // ここまで来たら失敗 (未インストール / 起動制限 / セッション未作成)
-        boolean notified = false;
-        if (notifyOnFail) {
+        if (notifyOnFail && !earlyNotified) {
             notified = ResumeNotifier.post(app);
         }
         if (attempt != null) attempt.notified = notified;

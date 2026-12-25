@@ -85,6 +85,9 @@ public final class ResumeLog {
 
         public String targetPkg = "";
         public String launchResult = LAUNCH_NONE;
+        // 対象アプリの起動を試した回数 (v0.4.7)。初回起動 + ポーリング中の
+        // リトライの合計。既存セッションで完結した場合は 0。
+        public int launchAttempts = 0;
         public boolean sessionFound = false;
         public long sessionFoundSec = -1;
         public boolean playSent = false;
@@ -153,6 +156,7 @@ public final class ResumeLog {
             o.put("activeGapSec", a.activeGapSec);
             o.put("targetPkg", a.targetPkg == null ? "" : a.targetPkg);
             o.put("launch", a.launchResult);
+            o.put("launchCount", a.launchAttempts);
             o.put("found", a.sessionFound);
             o.put("foundSec", a.sessionFoundSec);
             o.put("play", a.playSent);
@@ -277,7 +281,23 @@ public final class ResumeLog {
             sb.append(target.isEmpty() ? "(決まらなかった)" : MediaHub.labelFor(ctx, target));
             sb.append("\n");
 
-            sb.append("アプリ起動: ").append(launchLabel(o.optString("launch", LAUNCH_NONE)));
+            // アプリ起動: v0.4.7 からは試行回数も出す (複数回試した場合は
+            // 「○回試みた」、結果は最後の試行のもの)。1回だけの場合は従来表示。
+            int launchCount = o.optInt("launchCount", 0);
+            sb.append("アプリ起動: ");
+            if (launchCount > 1) {
+                sb.append(launchCount).append("回試みた");
+                String lr = o.optString("launch", LAUNCH_NONE);
+                if (LAUNCH_OK.equals(lr)) {
+                    sb.append(" (エラーなし)");
+                } else if (LAUNCH_EXCEPTION.equals(lr)) {
+                    sb.append(" (最後はエラー)");
+                } else if (LAUNCH_NO_INTENT.equals(lr)) {
+                    sb.append(" (起動方法が見つからない)");
+                }
+            } else {
+                sb.append(launchLabel(o.optString("launch", LAUNCH_NONE)));
+            }
             sb.append(" ／ セッション: ");
             if (o.optBoolean("found", false)) {
                 long sec = o.optLong("foundSec", -1);
