@@ -212,7 +212,7 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
             // Context を使うフォアグラウンド経路で実行する (アプリケーション
             // Context 経由だとバックグラウンド起動とみなされる恐れがある)。
             LaunchPlayHelper.startSequenceFromForeground(this, target, false, null,
-                    LaunchPlayHelper.POLL_TIMEOUT_MS,
+                    LaunchPlayHelper.CONFIRM_TIMEOUT_MS,
                     ResumeLog.beginAttempt(this, ResumeLog.ROUTE_NOTIFICATION));
         }
     }
@@ -429,7 +429,9 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
                     "再開先のアプリが決まらなかった");
             return;
         }
-        // フォアグラウンドからの実行なので上限は通常の約12秒。
+        // v0.4.9: 裏側の試行と同じ「再生確認型」シーケンス (監視上限は
+        // 約180秒) で実行する。監視は専用スレッドで回るため画面は
+        // ブロックされず、ユーザーはそのまま画面の操作を続けられる。
         // 失敗しても保険通知は出し直さない (ユーザーが目の前にいるので、
         // そのまま画面の再生ボタンで続けられる。保険通知は裏側の試行で
         // 既に出ている)。
@@ -439,7 +441,7 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         // あってもバックグラウンド起動扱いで無言で破棄される恐れがあった。
         // 起動試行は ROUTE_APP_OPEN の Attempt として再開ログに残る。
         LaunchPlayHelper.startSequenceFromForeground(this, target, false, null,
-                LaunchPlayHelper.POLL_TIMEOUT_MS,
+                LaunchPlayHelper.CONFIRM_TIMEOUT_MS,
                 ResumeLog.beginAttempt(this, ResumeLog.ROUTE_APP_OPEN));
     }
 

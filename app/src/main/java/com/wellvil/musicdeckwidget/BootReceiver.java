@@ -126,12 +126,12 @@ public class BootReceiver extends BroadcastReceiver {
             }
         };
         // シーケンスが長引いてもレシーバーを抱え込まないための保険。
-        // v0.3.1 で起動時再開のポーリング上限を約60秒に延長したため、
-        // finish の遅延もそれに合わせて 75 秒に延ばす
+        // v0.4.9 で再開シーケンスが「再生確認型」になり、監視上限が
+        // 約180秒になったため、finish の遅延もそれに合わせて 200 秒に延ばす
         // (シーケンス自体は専用スレッドで動き続ける)。
-        new Handler(Looper.getMainLooper()).postDelayed(finish, 75_000);
+        new Handler(Looper.getMainLooper()).postDelayed(finish, 200_000);
         LaunchPlayHelper.startSequence(app, target, true, finish,
-                LaunchPlayHelper.POLL_TIMEOUT_BOOT_MS,
+                LaunchPlayHelper.CONFIRM_TIMEOUT_MS,
                 ResumeLog.beginAttempt(app, ResumeLog.ROUTE_BOOT));
     }
 }

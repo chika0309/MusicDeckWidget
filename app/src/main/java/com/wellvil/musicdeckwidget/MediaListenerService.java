@@ -96,9 +96,10 @@ public class MediaListenerService extends NotificationListenerService {
                 target = MusicSettings.getDefaultPkg(this);
             }
             if (target != null && !target.isEmpty()) {
-                // 起動時再開の経路なので、延長した上限 (約60秒) で再試行する (v0.3.1)
+                // 起動時再開の経路なので、再生確認型シーケンスを延長した
+                // 上限 (約180秒) で実行する (v0.4.9)
                 LaunchPlayHelper.startSequence(this, target, true, null,
-                        LaunchPlayHelper.POLL_TIMEOUT_BOOT_MS,
+                        LaunchPlayHelper.CONFIRM_TIMEOUT_MS,
                         ResumeLog.beginAttempt(this, ResumeLog.ROUTE_LISTENER));
             } else {
                 // 試行しなかった理由も診断ログに残す (v0.3.2)

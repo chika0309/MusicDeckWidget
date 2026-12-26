@@ -100,6 +100,15 @@ public final class ResumeLog {
         public boolean playSent = false;
         public boolean notified = false;
         public String result = "";
+        // 再生確認型シーケンスの記録 (v0.4.9)。
+        // confirmSec は「再生を送ってから実際に PLAYING を観測できるまで」の
+        // 秒数 (既に再生中だった場合は 0、確認できなかった場合は -1 のまま)。
+        // wakeAttempts は起こし試行の回数 (初回 + 起こし直し)。
+        // lastStateLabel は最後に観測した対象セッションの状態の表示名で、
+        // セッションが一度も現れなかった場合は「セッションなし」。
+        public long confirmSec = -1;
+        public int wakeAttempts = 0;
+        public String lastStateLabel = "";
 
         private Attempt(Context ctx, String route) {
             this.startedAtMs = System.currentTimeMillis();
@@ -168,6 +177,9 @@ public final class ResumeLog {
             o.put("found", a.sessionFound);
             o.put("foundSec", a.sessionFoundSec);
             o.put("play", a.playSent);
+            o.put("confirmSec", a.confirmSec);
+            o.put("wakeCount", a.wakeAttempts);
+            o.put("lastState", a.lastStateLabel == null ? "" : a.lastStateLabel);
             o.put("notified", a.notified);
             o.put("notifPerm", a.notifPermitted);
             o.put("result", a.result == null ? "" : a.result);
@@ -323,6 +335,23 @@ public final class ResumeLog {
             }
             sb.append("再生送信: ").append(o.optBoolean("play", false) ? "送った" : "していない");
             sb.append("\n");
+            // 再生確認 (v0.4.9)。キーが無い古い記録では出さない。
+            if (o.has("confirmSec")) {
+                long cSec = o.optLong("confirmSec", -1);
+                sb.append("再生確認: ");
+                if (cSec >= 0) {
+                    sb.append("確認できた (約").append(cSec).append("秒)");
+                } else {
+                    sb.append("確認できなかった");
+                }
+                sb.append("\n");
+                sb.append("起こし直し: ").append(o.optInt("wakeCount", 0)).append("回");
+                String ls = o.optString("lastState", "");
+                if (!ls.isEmpty()) {
+                    sb.append("、最後の状態: ").append(ls);
+                }
+                sb.append("\n");
+            }
             sb.append("保険通知: ");
             if (o.optBoolean("notified", false)) {
                 sb.append("出した");
