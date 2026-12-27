@@ -48,6 +48,10 @@ public final class MusicSettings {
     private static final String KEY_LAST_SAVED_AT = "last_saved_at";
     private static final String KEY_LAST_PLAYING_AT = "last_playing_at";
     private static final String KEY_LAST_PLAYING_PKG = "last_playing_pkg";
+    // v0.5.0: 最後に再生していた曲 (電源断後の「検索から再生」のクエリ用)
+    private static final String KEY_LAST_TRACK_TITLE = "last_track_title";
+    private static final String KEY_LAST_TRACK_ARTIST = "last_track_artist";
+    private static final String KEY_LAST_TRACK_PKG = "last_track_pkg";
     private static final String KEY_SELF_PAUSE_AT = "self_pause_at";
     private static final String KEY_PENDING_RESUME_AT = "pending_resume_at";
     private static final String KEY_OPEN_RESUME_AT = "open_resume_at";
@@ -440,6 +444,38 @@ public final class MusicSettings {
     /** 最後に「再生中」と保存したアプリ (無ければ空)。 */
     public static String getLastPlayingPkg(Context ctx) {
         return prefs(ctx).getString(KEY_LAST_PLAYING_PKG, "");
+    }
+
+    /**
+     * 最後に再生していた曲を記録する (v0.5.0)。
+     * 電源断後に音楽アプリが「再生する対象が選ばれていない」状態で
+     * 立ち上がった場合、通常の再生送信が効かないため、前回の曲名で
+     * 検索して再生する起こし方 (LaunchPlayHelper の playFromSearch) の
+     * クエリに使う。タイトルが空の観測では上書きしない。
+     * 電源断対策として saveLastState と同じく commit() で同期保存する。
+     */
+    public static void saveLastTrack(Context ctx, String pkg, String title, String artist) {
+        if (title == null || title.trim().isEmpty()) return;
+        prefs(ctx).edit()
+                .putString(KEY_LAST_TRACK_PKG, pkg == null ? "" : pkg)
+                .putString(KEY_LAST_TRACK_TITLE, title)
+                .putString(KEY_LAST_TRACK_ARTIST, artist == null ? "" : artist)
+                .commit();
+    }
+
+    /** 最後に再生していた曲のタイトル (無ければ空)。 */
+    public static String getLastTrackTitle(Context ctx) {
+        return prefs(ctx).getString(KEY_LAST_TRACK_TITLE, "");
+    }
+
+    /** 最後に再生していた曲のアーティスト (無ければ空)。 */
+    public static String getLastTrackArtist(Context ctx) {
+        return prefs(ctx).getString(KEY_LAST_TRACK_ARTIST, "");
+    }
+
+    /** 最後に再生していた曲のアプリ (無ければ空)。 */
+    public static String getLastTrackPkg(Context ctx) {
+        return prefs(ctx).getString(KEY_LAST_TRACK_PKG, "");
     }
 
     public static boolean wasLastPlaying(Context ctx) {

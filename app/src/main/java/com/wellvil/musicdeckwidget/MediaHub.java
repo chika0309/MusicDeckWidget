@@ -606,6 +606,9 @@ public final class MediaHub {
             if (s.isPlaying()) {
                 cancelPendingPausedSave();
                 MusicSettings.saveLastState(appCtx, true, s.sourcePkg);
+                // v0.5.0: 電源断後の「検索から再生」のクエリ用に、
+                // 再生中の曲名もあわせて残す (タイトルが取れた時だけ)。
+                MusicSettings.saveLastTrack(appCtx, s.sourcePkg, s.title, s.artist);
             } else if (s.sourcePkg.equals(MusicSettings.getLastPkg(appCtx))
                     || observedStopTransition) {
                 // 一時停止の保存は即座に確定せず、猶予を持たせる (v0.3.6)。

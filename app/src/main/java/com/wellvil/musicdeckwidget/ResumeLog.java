@@ -109,6 +109,10 @@ public final class ResumeLog {
         public long confirmSec = -1;
         public int wakeAttempts = 0;
         public String lastStateLabel = "";
+        // 検索から再生 (playFromSearch) を試した記録 (v0.5.0)。
+        // searchPlayLabel は「前回の曲名で検索」か「おまかせ検索」。
+        public int searchPlayCount = 0;
+        public String searchPlayLabel = "";
 
         private Attempt(Context ctx, String route) {
             this.startedAtMs = System.currentTimeMillis();
@@ -180,6 +184,8 @@ public final class ResumeLog {
             o.put("confirmSec", a.confirmSec);
             o.put("wakeCount", a.wakeAttempts);
             o.put("lastState", a.lastStateLabel == null ? "" : a.lastStateLabel);
+            o.put("searchPlay", a.searchPlayCount);
+            o.put("searchLabel", a.searchPlayLabel == null ? "" : a.searchPlayLabel);
             o.put("notified", a.notified);
             o.put("notifPerm", a.notifPermitted);
             o.put("result", a.result == null ? "" : a.result);
@@ -335,6 +341,18 @@ public final class ResumeLog {
             }
             sb.append("再生送信: ").append(o.optBoolean("play", false) ? "送った" : "していない");
             sb.append("\n");
+            // 検索から再生 (v0.5.0)。キーが無い古い記録では出さない。
+            if (o.has("searchPlay")) {
+                int sc = o.optInt("searchPlay", 0);
+                sb.append("検索から再生: ");
+                if (sc > 0) {
+                    sb.append("試した (").append(o.optString("searchLabel", ""))
+                            .append("、").append(sc).append("回)");
+                } else {
+                    sb.append("試していない");
+                }
+                sb.append("\n");
+            }
             // 再生確認 (v0.4.9)。キーが無い古い記録では出さない。
             if (o.has("confirmSec")) {
                 long cSec = o.optLong("confirmSec", -1);

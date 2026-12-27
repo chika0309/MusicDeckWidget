@@ -2,10 +2,14 @@ package com.wellvil.musicdeckwidget;
 
 import android.content.Context;
 import android.content.Intent;
+import android.media.MediaMetadata;
 import android.media.session.MediaController;
+import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+
+import java.util.List;
 
 /**
  * 「対象アプリを起動 → セッションが現れるのを待つ → 再生を送る →
@@ -24,6 +28,19 @@ import android.view.KeyEvent;
  * 実際に観測できた場合だけを「成功」とする。PLAYING にならない間は
  * 間隔を空けて起こし直し (起動 + メディアボタン + 再生送信) を繰り返し、
  * 上限まで確認できなければ失敗として正直に記録する。
+ *
+ * v0.5.0: 起こし直しの際に、セッションはあるのに「再生する対象が
+ * 選ばれていない」状態 (メタデータもキューも無い) なら、通常の再生
+ * 送信ではなく「検索から再生」 (playFromSearch) に切り替える。
+ * 2026-12-27 の AI BOX 実機で、ケーブル抜きの電源断後に冷間起動した
+ * Spotify はセッションだけ作って再生するチャンネルが選ばれておらず、
+ * 手動で開いて再生ボタンを押しても鳴らなかった (ユーザー確認)。
+ * この状態では play() が何を再生すればよいか分からず効かないため、
+ * 前回再生していた曲名で検索して再生を始める経路を用意する。
+ * 検索結果から始まるので、電源を切る前に聴いていた曲・位置から
+ * 再開するとは限らないが、「無音のまま失敗」より音楽が鳴り出す
+ * ことを優先する。クエリに使える曲名が無ければ空クエリ (おまかせ)
+ * で送る。
  */
 public final class LaunchPlayHelper {
 
@@ -249,6 +266,66 @@ public final class LaunchPlayHelper {
         }
     }
 
+    /**
+     * セッションに「再生する対象」が選ばれていない状態か (v0.5.0)。
+     * メタデータ (曲名) が無く、再生キューも空なら、対象アプリは
+     * チャンネル未選択とみなす。この状態では通常の再生送信が効かない
+     * (2026-12-27 実機)。判定に失敗したら「対象あり」側に倒し、
+     * 従来の起こし方を続ける。
+     */
+    private static boolean hasNoPlaybackContext(MediaController c) {
+        if (c == null) return false;
+        try {
+            MediaMetadata md = c.getMetadata();
+            boolean noMeta = true;
+            if (md != null) {
+                String title = md.getString(MediaMetadata.METADATA_KEY_TITLE);
+                if (title == null || title.isEmpty()) {
+                    title = md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+                }
+                noMeta = title == null || title.isEmpty();
+            }
+            List<MediaSession.QueueItem> queue = c.getQueue();
+            boolean noQueue = queue == null || queue.isEmpty();
+            return noMeta && noQueue;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 検索から再生する (v0.5.0)。TransportControls.playFromSearch は
+     * 音声アシスタントの「○○を再生して」と同じ仕組みで、対象アプリに
+     * 検索結果やおすすめから再生を始めさせる。前回再生していた曲名が
+     * 対象アプリのものとして残っていればそれをクエリにし、無ければ
+     * 空クエリ (おまかせ) で送る。送れたら true。
+     * 試行は attempt.searchPlayCount / searchPlayLabel に記録する。
+     */
+    private static boolean trySearchPlay(Context app, MediaController c,
+                                         String targetPkg, ResumeLog.Attempt attempt) {
+        try {
+            String query = "";
+            String label = "おまかせ検索";
+            if (targetPkg != null && targetPkg.equals(MusicSettings.getLastTrackPkg(app))) {
+                String title = MusicSettings.getLastTrackTitle(app);
+                String artist = MusicSettings.getLastTrackArtist(app);
+                if (title != null && !title.isEmpty()) {
+                    query = artist == null || artist.isEmpty()
+                            ? title : title + " " + artist;
+                    label = "前回の曲名で検索";
+                }
+            }
+            c.getTransportControls().playFromSearch(query, null);
+            if (attempt != null) {
+                attempt.searchPlayCount++;
+                attempt.searchPlayLabel = label;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** 再生状態の表示名 (再開ログの「最後の状態」用)。 */
     private static String stateLabel(int state) {
         switch (state) {
@@ -446,7 +523,17 @@ public final class LaunchPlayHelper {
                 sendMediaPlayButton(app, targetPkg, attempt);
                 MediaController c2 = MediaHub.controllerForPackage(app, targetPkg);
                 if (c2 != null && stateOf(c2) != PlaybackState.STATE_PLAYING) {
-                    MediaHub.playController(c2);
+                    // v0.5.0: 再生する対象が選ばれていないセッションには
+                    // 通常の再生送信が効かないため、検索から再生する
+                    // 起こし方に切り替える (1回の試行につき最大2回まで)。
+                    boolean searched = false;
+                    if ((attempt == null || attempt.searchPlayCount < 2)
+                            && hasNoPlaybackContext(c2)) {
+                        searched = trySearchPlay(app, c2, targetPkg, attempt);
+                    }
+                    if (!searched) {
+                        MediaHub.playController(c2);
+                    }
                     playSentForSession = true;
                     if (attempt != null) attempt.playSent = true;
                 }
