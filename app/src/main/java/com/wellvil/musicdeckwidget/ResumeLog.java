@@ -131,15 +131,26 @@ public final class ResumeLog {
                     ? (startedAtMs - prevAt) / 1000 : -1;
             this.bootSeq = MusicSettings.getBootSeq(ctx);
             this.bootCountRaw = MusicSettings.currentBootCount(ctx);
-            long aliveAt = MusicSettings.getLastAliveAt(ctx);
+            // v0.5.1: スナップショットがある場合は、前セッションで凍結された
+            // 証拠 (生存確認・出力ロスト・画面オン) を診断に出す。ライブ値を
+            // 出すと起動直後のハートビートで上書きされた新しい起動の時刻が
+            // 混ざり、「画面オン最終: 最終保存の505分10秒後」のような
+            // 実態と違う診断になっていた (2026-12-28 実機)。
+            long aliveAt = hasPrevState
+                    ? MusicSettings.getPrevBootAliveAt(ctx)
+                    : MusicSettings.getLastAliveAt(ctx);
             long finalSavedAt = hasPrevState ? prevAt : savedAt;
             this.aliveGapSec = aliveAt > 0 && finalSavedAt > 0
                     ? Math.abs(finalSavedAt - aliveAt) / 1000 : -1;
-            long noisyAt = MusicSettings.getLastNoisyAt(ctx);
+            long noisyAt = hasPrevState
+                    ? MusicSettings.getPrevBootNoisyAt(ctx)
+                    : MusicSettings.getLastNoisyAt(ctx);
             this.hasNoisy = noisyAt > 0;
             this.noisyGapSec = hasNoisy && finalSavedAt > 0
                     ? (noisyAt - finalSavedAt) / 1000 : 0;
-            long activeAt = MusicSettings.getLastActiveAt(ctx);
+            long activeAt = hasPrevState
+                    ? MusicSettings.getPrevBootActiveAt(ctx)
+                    : MusicSettings.getLastActiveAt(ctx);
             this.hasActive = activeAt > 0;
             this.activeGapSec = hasActive && finalSavedAt > 0
                     ? (activeAt - finalSavedAt) / 1000 : 0;

@@ -61,6 +61,14 @@ public final class MusicSettings {
     private static final String KEY_PREV_BOOT_SAVED_AT = "prev_boot_saved_at";
     private static final String KEY_PREV_BOOT_PLAYING_AT = "prev_boot_playing_at";
     private static final String KEY_PREV_BOOT_PLAYING_PKG = "prev_boot_playing_pkg";
+    // v0.5.1: 電源断救済の証拠 (生存確認・画面オン・出力ロストの各時刻) も
+    // スナップショットに含める。ライブ値のままだと、起動直後のハートビートが
+    // 新しい起動の時刻で上書きした後に判定が読んでしまい、救済が永遠に
+    // 発動しなかった (2026-12-28 の AI BOX 実機: 通常終了後の起動で
+    // 「画面オン最終: 最終保存の505分10秒後」と出て見送りになった)。
+    private static final String KEY_PREV_BOOT_ALIVE_AT = "prev_boot_alive_at";
+    private static final String KEY_PREV_BOOT_ACTIVE_AT = "prev_boot_active_at";
+    private static final String KEY_PREV_BOOT_NOISY_AT = "prev_boot_noisy_at";
     // v0.4.6: 自前の起動連番 (boot_seq) ベースの起動検出用キー群。
     // BOOT_COUNT は AI BOX 実機で取得できなかった (-1) ため使わない。
     private static final String KEY_BOOT_SEQ = "boot_seq";
@@ -329,14 +337,21 @@ public final class MusicSettings {
                     .putLong(KEY_PREV_BOOT_SAVED_AT, prevSavedAt)
                     .putLong(KEY_PREV_BOOT_PLAYING_AT, p.getLong(KEY_LAST_PLAYING_AT, 0))
                     .putString(KEY_PREV_BOOT_PLAYING_PKG,
-                            p.getString(KEY_LAST_PLAYING_PKG, ""));
+                            p.getString(KEY_LAST_PLAYING_PKG, ""))
+                    // v0.5.1: 電源断救済の証拠も前セッションの値で凍結する
+                    .putLong(KEY_PREV_BOOT_ALIVE_AT, p.getLong(KEY_LAST_ALIVE_AT, 0))
+                    .putLong(KEY_PREV_BOOT_ACTIVE_AT, p.getLong(KEY_LAST_ACTIVE_AT, 0))
+                    .putLong(KEY_PREV_BOOT_NOISY_AT, p.getLong(KEY_LAST_NOISY_AT, 0));
         } else {
             // 前セッションの記録自体が無いなら、古いスナップショットを残さない
             e.remove(KEY_PREV_BOOT_PLAYING)
                     .remove(KEY_PREV_BOOT_PKG)
                     .remove(KEY_PREV_BOOT_SAVED_AT)
                     .remove(KEY_PREV_BOOT_PLAYING_AT)
-                    .remove(KEY_PREV_BOOT_PLAYING_PKG);
+                    .remove(KEY_PREV_BOOT_PLAYING_PKG)
+                    .remove(KEY_PREV_BOOT_ALIVE_AT)
+                    .remove(KEY_PREV_BOOT_ACTIVE_AT)
+                    .remove(KEY_PREV_BOOT_NOISY_AT);
         }
         e.commit();
     }
@@ -534,6 +549,21 @@ public final class MusicSettings {
         return prefs(ctx).getString(KEY_PREV_BOOT_PLAYING_PKG, "");
     }
 
+    /** 前セッションの最後の生存確認時刻 (スナップショット、無ければ 0、v0.5.1)。 */
+    public static long getPrevBootAliveAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_PREV_BOOT_ALIVE_AT, 0);
+    }
+
+    /** 前セッションで最後に「画面オン」を確認した時刻 (スナップショット、無ければ 0、v0.5.1)。 */
+    public static long getPrevBootActiveAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_PREV_BOOT_ACTIVE_AT, 0);
+    }
+
+    /** 前セッションで最後に出力ロストを検出した時刻 (スナップショット、無ければ 0、v0.5.1)。 */
+    public static long getPrevBootNoisyAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_PREV_BOOT_NOISY_AT, 0);
+    }
+
     /**
      * 起動時再開の候補アプリを返す (再開すべきでなければ null)。
      * アプリを開いた時・通知タップ・リスナー接続時の経路から使う、副作用のない版。
@@ -638,6 +668,12 @@ public final class MusicSettings {
      *     (b') (b'') のどちらかを満たせばよい。
      * (c) その一時停止が自アプリのウィジェット操作によるものではない
      *     (self-pause 記録が「最後の再生中」以降・一時停止保存以前にあれば除外)。
+     *
+     * v0.5.1: (b') (b'') の証拠はスナップショット (prev_boot_noisy_at /
+     * prev_boot_active_at) から読む。v0.5.0 まではライブ値 (last_noisy_at /
+     * last_active_at) を読んでいたため、起動直後のハートビートが新しい
+     * 起動の時刻で上書きした後に判定が走り、(b'') が常に不成立になって
+     * 救済が発動しなかった (2026-12-28、Amazon Music の通常終了ケース)。
      */
     private static String powerCutCandidate(Context ctx) {
         String pausedPkg = getPrevBootPkg(ctx);
@@ -651,13 +687,17 @@ public final class MusicSettings {
         if (selfAt > 0 && selfAt >= playingAt && selfAt <= pausedAt + 5_000) {
             return null; // (c) 自分で止めた一時停止
         }
-        // (b') 一次条件: 出力先ロストの記録が一時停止保存の前後にある
-        long noisyAt = getLastNoisyAt(ctx);
+        // (b') 一次条件: 出力先ロストの記録が一時停止保存の前後にある。
+        // v0.5.1: ライブ値ではなくスナップショット (前セッションの値) を読む。
+        // ライブ値だと起動直後のハートビートで新しい起動の時刻に変わって
+        // しまい、(b'') が常に不成立になっていた (2026-12-28 実機)。
+        long noisyAt = getPrevBootNoisyAt(ctx);
         boolean noisyHit = noisyAt > 0
                 && noisyAt >= pausedAt - NOISY_BEFORE_SAVE_MS
                 && noisyAt <= pausedAt + NOISY_AFTER_SAVE_MS;
         // (b'') 二次条件: 画面オンの確認が一時停止保存より先へ進んでいない
-        long activeAt = getLastActiveAt(ctx);
+        // (同じくスナップショット値で判定する、v0.5.1)
+        long activeAt = getPrevBootActiveAt(ctx);
         boolean activeHit = activeAt > 0
                 && activeAt - pausedAt <= POWER_CUT_ACTIVE_GAP_MS;
         if (!noisyHit && !activeHit) return null;
