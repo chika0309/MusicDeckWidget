@@ -41,6 +41,16 @@ import java.util.List;
  * 再開するとは限らないが、「無音のまま失敗」より音楽が鳴り出す
  * ことを優先する。クエリに使える曲名が無ければ空クエリ (おまかせ)
  * で送る。
+ *
+ * v0.5.2: 検索から再生への切り替え条件に「セッションがエラー状態
+ * (STATE_ERROR)」を追加した。2026-12-30 の AI BOX 実機で、通常終了
+ * からの起動時に Amazon Music のセッションは曲名・キューを持ったまま
+ * エラー状態になっており、通常の再生送信を5回繰り返しても鳴らなかった
+ * (起こし直し5回・最後の状態: エラー)。曲が選ばれているのに再生
+ * できない壊れた復元セッションには、play() ではなく検索から再生で
+ * 新しい再生対象を作らせる方が効くはず、というのがこの変更の狙い。
+ * あわせて、初回の起こしでも対象セッションがエラー状態なら、最初から
+ * 検索から再生を試す。
  */
 public final class LaunchPlayHelper {
 
@@ -412,7 +422,17 @@ public final class LaunchPlayHelper {
                 completeLog(app, attempt, "成功: 既に再生中だった");
                 return;
             }
-            MediaHub.playController(existing);
+            // v0.5.2: 既存セッションがエラー状態なら、通常の再生送信は
+            // 効かない (2026-12-30 実機、Amazon Music) ため、最初から
+            // 検索から再生を試す。検索が送れなければ通常の再生に倒す。
+            boolean searchedFirst = false;
+            if (lastState == PlaybackState.STATE_ERROR
+                    && (attempt == null || attempt.searchPlayCount < 2)) {
+                searchedFirst = trySearchPlay(app, existing, targetPkg, attempt);
+            }
+            if (!searchedFirst) {
+                MediaHub.playController(existing);
+            }
             playSentForSession = true;
             if (attempt != null) attempt.playSent = true;
         } else {
@@ -526,9 +546,14 @@ public final class LaunchPlayHelper {
                     // v0.5.0: 再生する対象が選ばれていないセッションには
                     // 通常の再生送信が効かないため、検索から再生する
                     // 起こし方に切り替える (1回の試行につき最大2回まで)。
+                    // v0.5.2: エラー状態のセッションも同じ扱いにする。
+                    // 曲が選ばれているのにエラーで再生できない復元
+                    // セッション (Amazon Music の通常終了後など) には、
+                    // play() の繰り返しが効かなかった (2026-12-30 実機)。
                     boolean searched = false;
                     if ((attempt == null || attempt.searchPlayCount < 2)
-                            && hasNoPlaybackContext(c2)) {
+                            && (hasNoPlaybackContext(c2)
+                                    || stateOf(c2) == PlaybackState.STATE_ERROR)) {
                         searched = trySearchPlay(app, c2, targetPkg, attempt);
                     }
                     if (!searched) {
