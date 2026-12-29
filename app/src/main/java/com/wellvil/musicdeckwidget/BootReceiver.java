@@ -35,6 +35,11 @@ public class BootReceiver extends BroadcastReceiver {
         // 取り込む (v0.4.6)。この起動で最初の保存より先に評価が走っても、
         // 前セッションの状態で判定できるようにするため。
         MusicSettings.ensureSnapshotForNewBoot(app);
+        // v0.5.3: この時点で画面が消えていれば「画面なしで始まった起動」
+        // として記録する。リモートエンジンスタートでは端末だけ先に起動し、
+        // ナビ画面 (音声の出力先) が後からつくことがあり、その場合は
+        // 画面がついた時点で再開をやり直す (MediaListenerService 側)。
+        MusicSettings.markHeadlessBootIfScreenOff(app);
         // 起動時評価は1起動につき1回だけ (v0.4.5、v0.4.6 で boot_seq 化)。
         // BOOT_COMPLETED と QUICKBOOT_POWERON の両方で発火するため、そのままだと
         // 再開ログが2件並ぶ (2026-12-25 実機)。評価済みなら

@@ -80,6 +80,13 @@ public final class MusicSettings {
     private static final String KEY_LAST_ALIVE_AT = "last_alive_at";
     private static final String KEY_LAST_ACTIVE_AT = "last_active_at";
     private static final String KEY_LAST_NOISY_AT = "last_noisy_at";
+    // v0.5.3: 「画面なしで起動した起動」と「画面オン再開を実行済みの起動」の連番。
+    // リモートエンジンスタートでは AI BOX が先に起動し、ナビ画面 (音声の
+    // 出力先) は10分近く後から起動することがある (2026-12-30 ユーザー報告)。
+    // 起動直後の再開試行は出力先が無くて失敗するため、画面がついた時点で
+    // 再開をやり直す。その対象を「画面なしで始まった起動」に限るための記録。
+    private static final String KEY_HEADLESS_BOOT_SEQ = "headless_boot_seq";
+    private static final String KEY_SCREEN_RESUME_SEQ = "screen_resume_seq";
 
     /** 起動時再開を認める保存状態の鮮度 (12時間)。 */
     public static final long LAST_STATE_FRESH_MS = 12L * 60 * 60 * 1000;
@@ -394,6 +401,57 @@ public final class MusicSettings {
     /** 最後に「画面オン」を確認できた時刻 (無ければ 0)。 */
     public static long getLastActiveAt(Context ctx) {
         return prefs(ctx).getLong(KEY_LAST_ACTIVE_AT, 0);
+    }
+
+    // ---- 画面なし起動の記録と、画面オン再開の実行管理 (v0.5.3) ----
+
+    /** いま画面がついているか (PowerManager.isInteractive)。取れなければ false。 */
+    public static boolean isScreenOn(Context ctx) {
+        try {
+            PowerManager pm = (PowerManager) ctx.getApplicationContext()
+                    .getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isInteractive();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 起動直後の評価タイミングで画面が消えていたら、「画面なしで始まった
+     * 起動」として現在の boot_seq を記録する。BootReceiver の評価開始時と
+     * リスナーサービス接続時から呼ばれ、同じ起動では冪等。
+     * リモートエンジンスタートのように、端末の起動と車側ディスプレイ
+     * (音声の出力先) の起動が大幅にずれるケースを判別するためのもの。
+     */
+    public static void markHeadlessBootIfScreenOff(Context ctx) {
+        ensureSnapshotForNewBoot(ctx);
+        if (isScreenOn(ctx)) return;
+        SharedPreferences p = prefs(ctx);
+        int seq = p.getInt(KEY_BOOT_SEQ, 0);
+        if (seq > 0 && p.getInt(KEY_HEADLESS_BOOT_SEQ, -1) != seq) {
+            p.edit().putInt(KEY_HEADLESS_BOOT_SEQ, seq).commit();
+        }
+    }
+
+    /** 今回の起動が「画面なしで始まった起動」として記録されているか。 */
+    public static boolean isHeadlessBoot(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        int seq = p.getInt(KEY_BOOT_SEQ, 0);
+        return seq > 0 && p.getInt(KEY_HEADLESS_BOOT_SEQ, -1) == seq;
+    }
+
+    /**
+     * 画面オン再開を今回の起動でまだ実行していなければ「実行済み」にして
+     * true を返す (1起動につき1回だけ)。画面のオン・オフが繰り返されても
+     * 再開試行が何度も走らないためのゲート。
+     */
+    public static boolean tryConsumeScreenResume(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        int seq = p.getInt(KEY_BOOT_SEQ, 0);
+        if (seq <= 0) return false;
+        if (p.getInt(KEY_SCREEN_RESUME_SEQ, -1) == seq) return false;
+        p.edit().putInt(KEY_SCREEN_RESUME_SEQ, seq).commit();
+        return true;
     }
 
     // ---- 音声出力先ロストの記録 (v0.4.6) ----

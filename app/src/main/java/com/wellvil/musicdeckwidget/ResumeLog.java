@@ -33,6 +33,10 @@ public final class ResumeLog {
      *  直接起動ボタンになっており、タップで WidgetLaunchActivity 経由で
      *  フォアグラウンドから試みた試行。 */
     public static final String ROUTE_WIDGET = "widget";
+    /** 経路: 画面がついた時 (v0.5.3)。画面なしで起動した起動 (リモート
+     *  エンジンスタート等) で、車側ディスプレイが後からついたタイミングで
+     *  MediaListenerService がやり直した試行。 */
+    public static final String ROUTE_SCREEN_ON = "screen_on";
 
     /** アプリ起動の結果: まだ起動していない (既存セッションで完結した場合など)。 */
     public static final String LAUNCH_NONE = "none";
@@ -400,6 +404,7 @@ public final class ResumeLog {
         if (ROUTE_NOTIFICATION.equals(route)) return "通知タップ";
         if (ROUTE_APP_OPEN.equals(route)) return "アプリを開いた時";
         if (ROUTE_WIDGET.equals(route)) return "ウィジェットのボタン";
+        if (ROUTE_SCREEN_ON.equals(route)) return "画面がついた時";
         return route;
     }
 
