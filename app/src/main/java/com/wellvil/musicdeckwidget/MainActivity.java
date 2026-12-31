@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,6 +19,7 @@ import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
  * MusicDeck Widgetのアプリ画面。
@@ -48,6 +50,10 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
     private TextView tvResumeNotifStatus;
     private TextView tvResumeLog;
     private TextView tvVersion;
+    private TextView tvUpdateStatus;
+    private TextView tvUpdateUrl;
+    private Button btnCheckUpdate;
+    private Button btnOpenRelease;
     private View layoutLyricsSection;
     private TextView tvLyricsStatus;
     private android.widget.ScrollView scrollLyrics;
@@ -114,6 +120,8 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         });
         tvVersion = findViewById(R.id.tv_version);
         setupVersionLabel();
+        setupUpdateUi();
+        UpdateChecker.maybeCheckAsync(this);
         layoutLyricsSection = findViewById(R.id.layout_lyrics_section);
         tvLyricsStatus = findViewById(R.id.tv_lyrics_status);
         scrollLyrics = findViewById(R.id.scroll_lyrics);
@@ -320,6 +328,61 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         }
     }
 
+    // ---------- アップデート確認 (v0.5.5、WeatherDeck v0.5.1 の試作を展開) ----------
+
+    private void setupUpdateUi() {
+        tvUpdateStatus = findViewById(R.id.tv_update_status);
+        tvUpdateUrl = findViewById(R.id.tv_update_url);
+        btnCheckUpdate = findViewById(R.id.btn_check_update);
+        btnOpenRelease = findViewById(R.id.btn_open_release);
+        if (btnCheckUpdate != null) {
+            btnCheckUpdate.setOnClickListener(v -> {
+                btnCheckUpdate.setEnabled(false);
+                btnCheckUpdate.setText("確認中…");
+                UpdateChecker.checkNowAsync(this, () -> runOnUiThread(() -> {
+                    btnCheckUpdate.setEnabled(true);
+                    btnCheckUpdate.setText("アップデートを確認");
+                    refreshUpdateUi();
+                    Toast.makeText(this, UpdateChecker.hasUpdate(this)
+                                    ? "新しいバージョン v" + UpdateChecker.latestVersion(this) + " があります"
+                                    : "確認しました（最新の状態です）",
+                            Toast.LENGTH_LONG).show();
+                }));
+            });
+        }
+        if (btnOpenRelease != null) {
+            btnOpenRelease.setOnClickListener(v -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse(UpdateChecker.latestUrl(this))));
+                } catch (Exception e) {
+                    Toast.makeText(this, "開けるブラウザがありません。下に表示のアドレスを使ってください",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+        refreshUpdateUi();
+    }
+
+    private void refreshUpdateUi() {
+        if (tvUpdateStatus == null) return;
+        String cur = UpdateChecker.currentVersion(this);
+        if (UpdateChecker.hasUpdate(this)) {
+            tvUpdateStatus.setText("新しいバージョン v" + UpdateChecker.latestVersion(this)
+                    + " があります（現在の版は v" + cur + "）");
+            tvUpdateStatus.setTextColor(0xFFFFC107);
+        } else if (UpdateChecker.lastCheckAt(this) > 0) {
+            String when = new java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.JAPAN)
+                    .format(new java.util.Date(UpdateChecker.lastCheckAt(this)));
+            tvUpdateStatus.setText("アップデート: 最新版です（v" + cur + "、" + when + " 確認）");
+            tvUpdateStatus.setTextColor(0xFFFFFFFF);
+        } else {
+            tvUpdateStatus.setText("アップデート: まだ確認していません");
+            tvUpdateStatus.setTextColor(0xFFFFFFFF);
+        }
+        if (tvUpdateUrl != null) tvUpdateUrl.setText(UpdateChecker.latestUrl(this));
+    }
+
     /** タイミング調整の現在値表示と、範囲端でのボタン有効/無効を更新する。 */
     private void refreshLyricsOffsetUi() {
         int ms = MusicSettings.getLyricsOffsetMs(this);
@@ -366,6 +429,7 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
         tryOpenResume();
         refreshPermission();
         refreshUi();
+        refreshUpdateUi();
         ticker.removeCallbacks(tick);
         ticker.post(tick);
     }

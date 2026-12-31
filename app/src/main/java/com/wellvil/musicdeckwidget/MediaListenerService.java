@@ -43,6 +43,8 @@ public class MediaListenerService extends NotificationListenerService {
         @Override
         public void run() {
             MusicSettings.recordHeartbeat(MediaListenerService.this);
+            // v0.5.5: アップデート確認をハートビートに相乗り (間隔制限つき)
+            UpdateChecker.maybeCheckAsync(MediaListenerService.this);
             // v0.5.3: 画面のオフ→オン遷移をハートビートでも拾う
             // (ACTION_SCREEN_ON が届かない端末・タイミングへの保険)。
             boolean nowOn = MusicSettings.isScreenOn(MediaListenerService.this);

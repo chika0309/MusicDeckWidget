@@ -80,6 +80,13 @@ public final class MusicUpdater {
         v.setOnClickPendingIntent(R.id.widget_root,
                 PendingIntent.getActivity(ctx, 0, openApp, pendingFlags()));
 
+        // ⚙ボタン (v0.5.5): 行き先は本体タップと同じアプリ画面。
+        // 新しい版がある間は金色にして知らせる (通知の代わり)。
+        v.setOnClickPendingIntent(R.id.btn_settings,
+                PendingIntent.getActivity(ctx, 7, openApp, pendingFlags()));
+        v.setTextColor(R.id.btn_settings,
+                UpdateChecker.hasUpdate(ctx) ? 0xFFFFC107 : 0xFFFFFFFF);
+
         Bitmap art = MediaHub.shrink(s.art, ART_MAX_PX);
         if (art != null) {
             v.setImageViewBitmap(R.id.img_art, art);
