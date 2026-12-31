@@ -87,6 +87,11 @@ public final class MusicSettings {
     // 再開をやり直す。その対象を「画面なしで始まった起動」に限るための記録。
     private static final String KEY_HEADLESS_BOOT_SEQ = "headless_boot_seq";
     private static final String KEY_SCREEN_RESUME_SEQ = "screen_resume_seq";
+    // v0.5.4: 起動系の再開試行が「別の再開処理が実行中」で見送られた場合の
+    // やり直し予約。実行中の処理が終わった時点で LaunchPlayHelper が
+    // 1回だけ再試行するために、見送られた経路を boot_seq と一緒に残す。
+    private static final String KEY_GUARD_RETRY_SEQ = "guard_retry_seq";
+    private static final String KEY_GUARD_RETRY_ROUTE = "guard_retry_route";
 
     /** 起動時再開を認める保存状態の鮮度 (12時間)。 */
     public static final long LAST_STATE_FRESH_MS = 12L * 60 * 60 * 1000;
@@ -452,6 +457,43 @@ public final class MusicSettings {
         if (p.getInt(KEY_SCREEN_RESUME_SEQ, -1) == seq) return false;
         p.edit().putInt(KEY_SCREEN_RESUME_SEQ, seq).commit();
         return true;
+    }
+
+    // ---- 競合で見送られた起動系試行のやり直し予約 (v0.5.4) ----
+
+    /**
+     * 起動系の再開試行が同時実行ガードで見送られた時に、その経路を
+     * 予約として残す。同じ起動では最初の1件だけを残す (起動時→接続時→
+     * 画面オンの順に発火する想定で、最初の見送りを優先する)。
+     * 2026-12-31 の AI BOX 実機では、起動時と接続時の試行が両方とも
+     * 「別の再開処理が実行中」で見送られ、そのまま自動再開の機会が
+     * 失われた。実行中の処理が終わった時点で1回だけやり直すための予約。
+     */
+    public static void markGuardRetry(Context ctx, String route) {
+        if (route == null || route.isEmpty()) return;
+        SharedPreferences p = prefs(ctx);
+        int seq = p.getInt(KEY_BOOT_SEQ, 0);
+        if (seq <= 0) return;
+        if (p.getInt(KEY_GUARD_RETRY_SEQ, -1) == seq) return;
+        p.edit().putInt(KEY_GUARD_RETRY_SEQ, seq)
+                .putString(KEY_GUARD_RETRY_ROUTE, route)
+                .commit();
+    }
+
+    /**
+     * やり直し予約が今回の起動のものとして残っていれば、経路を返して
+     * 予約を消す。無ければ null。消費は1回限りなので、やり直した試行が
+     * 再び見送られても予約は復活せず、ループにはならない。
+     */
+    public static String consumeGuardRetry(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        int seq = p.getInt(KEY_BOOT_SEQ, 0);
+        if (seq <= 0 || p.getInt(KEY_GUARD_RETRY_SEQ, -1) != seq) return null;
+        String route = p.getString(KEY_GUARD_RETRY_ROUTE, "");
+        p.edit().remove(KEY_GUARD_RETRY_SEQ)
+                .remove(KEY_GUARD_RETRY_ROUTE)
+                .commit();
+        return route == null || route.isEmpty() ? null : route;
     }
 
     // ---- 音声出力先ロストの記録 (v0.4.6) ----

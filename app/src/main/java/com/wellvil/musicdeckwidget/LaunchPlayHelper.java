@@ -51,6 +51,16 @@ import java.util.List;
  * 新しい再生対象を作らせる方が効くはず、というのがこの変更の狙い。
  * あわせて、初回の起こしでも対象セッションがエラー状態なら、最初から
  * 検索から再生を試す。
+ *
+ * v0.5.4: 同時実行ガードで見送られた起動系試行の扱いを変えた。
+ * 2026-12-31 の AI BOX 実機では、起動時と接続時の試行が両方とも
+ * 「別の再開処理が実行中だった」で見送られ、実行中だった処理の
+ * 記録も写真の範囲に無く、自動再開の機会がそのまま失われた。
+ * 対策として (1) 見送り記録に「実行中だった処理の経路と経過秒」を
+ * 残す、(2) 起動系 (起動時/接続時/画面がついた時) の見送りは予約
+ * として残し、実行中の処理が終わった時点で1回だけやり直す、
+ * (3) MediaHub 経由の再生ボタンシーケンスにも記録を付ける
+ * (v0.5.3 までは無記録で、ガードの保持者が追えなかった)。
  */
 public final class LaunchPlayHelper {
 
@@ -88,6 +98,9 @@ public final class LaunchPlayHelper {
     private static boolean running = false;
     private static long runningSinceMs = 0;
     private static long runningGuardMs = RUN_GUARD_MS;
+    /** 実行中シーケンスの経路 (v0.5.4)。見送られた試行の記録に
+     * 「何が実行中だったか」を残すために保持する。 */
+    private static String runningRoute = "";
 
     private LaunchPlayHelper() {
     }
@@ -174,7 +187,18 @@ public final class LaunchPlayHelper {
                 // 既に実行中なら二重には走らせない
                 if (attempt != null) {
                     attempt.targetPkg = targetPkg;
-                    attempt.result = "見送り: 別の再開処理が実行中だった";
+                    // v0.5.4: 実行中だった処理の経路と経過秒も残す。
+                    // 「何に阻まれたか」が次の診断で分かるようにするため。
+                    String holder = runningRoute == null || runningRoute.isEmpty()
+                            ? "不明な処理" : ResumeLog.labelOf(runningRoute);
+                    long ageSec = Math.max(0, (now - runningSinceMs) / 1000);
+                    attempt.result = "見送り: 別の再開処理が実行中だった"
+                            + " (実行中: " + holder + "、開始から約" + ageSec + "秒)";
+                    // v0.5.4: 起動系の見送りは、実行中の処理が終わった
+                    // 時点で1回だけやり直せるよう予約しておく。
+                    if (isAutoRoute(attempt.route)) {
+                        MusicSettings.markGuardRetry(ctx, attempt.route);
+                    }
                     ResumeLog.save(ctx, attempt);
                 }
                 if (onDone != null) onDone.run();
@@ -182,6 +206,7 @@ public final class LaunchPlayHelper {
             }
             running = true;
             runningSinceMs = now;
+            runningRoute = attempt != null ? attempt.route : "";
             // ガードはこの実行が終わりきるまで効かせる (監視上限 + 余裕30秒)
             runningGuardMs = Math.max(RUN_GUARD_MS, confirmTimeoutMs + RUN_GUARD_MS);
         }
@@ -195,7 +220,11 @@ public final class LaunchPlayHelper {
             } finally {
                 synchronized (LOCK) {
                     running = false;
+                    runningRoute = "";
                 }
+                // v0.5.4: 競合で見送られた起動系試行の予約があれば、
+                // この処理の終了をきっかけに1回だけやり直す。
+                maybeStartGuardRetry(app);
                 if (onDone != null) onDone.run();
             }
         }, "launch-play");
@@ -205,6 +234,47 @@ public final class LaunchPlayHelper {
 
     public static void startSequence(Context ctx, String targetPkg, boolean notifyOnFail) {
         startSequence(ctx, targetPkg, notifyOnFail, null);
+    }
+
+    /** 起動系の経路 (起動時/接続時/画面がついた時) かどうか (v0.5.4)。 */
+    private static boolean isAutoRoute(String route) {
+        return ResumeLog.ROUTE_BOOT.equals(route)
+                || ResumeLog.ROUTE_LISTENER.equals(route)
+                || ResumeLog.ROUTE_SCREEN_ON.equals(route);
+    }
+
+    /**
+     * 競合で見送られた起動系試行のやり直し (v0.5.4)。
+     * 予約 (MusicSettings の guard retry) が今回の起動のものとして
+     * 残っていて、再開マーカーもまだ有効で、候補があり、他の音楽も
+     * 候補自身も再生していない場合に限り、見送られた経路の名前で
+     * 試行を1回だけ開始する。予約は消費式なので、やり直した試行が
+     * 再び見送られても連鎖しない。
+     */
+    private static void maybeStartGuardRetry(Context app) {
+        try {
+            String route = MusicSettings.consumeGuardRetry(app);
+            if (route == null) return;
+            if (!MusicSettings.isBootResumeEnabled(app)) return;
+            if (!MusicSettings.hasOpenResumePending(app)) return;
+            String candidate = MusicSettings.resumeCandidatePkg(app);
+            if (candidate == null || candidate.isEmpty()) return;
+            MediaHub.attach(app);
+            MediaController cc = MediaHub.controllerForPackage(app, candidate);
+            if (cc != null && stateOf(cc) == PlaybackState.STATE_PLAYING) return;
+            if (MediaHub.anyTargetSessionPlaying(app, candidate)) return;
+            String target = candidate;
+            if (!MusicSettings.isTargetPkg(app, target)
+                    || !isLaunchable(app, target)) {
+                target = MusicSettings.getDefaultPkg(app);
+            }
+            if (target == null || target.isEmpty()) return;
+            ResumeLog.Attempt retry = ResumeLog.beginAttempt(app, route);
+            retry.note = "競合で見送られた試行のやり直し";
+            startSequence(app, target, true, null, CONFIRM_TIMEOUT_MS, retry);
+        } catch (RuntimeException ignored) {
+            // やり直しができなくても本処理には影響させない
+        }
     }
 
     /**

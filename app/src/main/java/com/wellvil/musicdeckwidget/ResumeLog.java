@@ -37,6 +37,11 @@ public final class ResumeLog {
      *  エンジンスタート等) で、車側ディスプレイが後からついたタイミングで
      *  MediaListenerService がやり直した試行。 */
     public static final String ROUTE_SCREEN_ON = "screen_on";
+    /** 経路: 再生ボタン (v0.5.4)。セッションが無い状態でウィジェットや
+     *  アプリ画面の再生ボタンが押され、MediaHub 経由で「起動して再生」
+     *  シーケンスが走った試行。v0.5.3 までは記録が残らず、同時実行
+     *  ガードの保持者がログから追えなかった。 */
+    public static final String ROUTE_PLAY_BUTTON = "play_button";
 
     /** アプリ起動の結果: まだ起動していない (既存セッションで完結した場合など)。 */
     public static final String LAUNCH_NONE = "none";
@@ -92,6 +97,9 @@ public final class ResumeLog {
         public final boolean notifPermitted;
 
         public String targetPkg = "";
+        // 補足メモ (v0.5.4)。競合で見送られた試行のやり直しなど、
+        // 経路だけでは分からない事情を結果行に添えるために使う。
+        public String note = "";
         public String launchResult = LAUNCH_NONE;
         // 対象アプリの起動を試した回数 (v0.4.7)。初回起動 + ポーリング中の
         // リトライの合計。既存セッションで完結した場合は 0。
@@ -190,6 +198,7 @@ public final class ResumeLog {
             o.put("hasActive", a.hasActive);
             o.put("activeGapSec", a.activeGapSec);
             o.put("targetPkg", a.targetPkg == null ? "" : a.targetPkg);
+            o.put("note", a.note == null ? "" : a.note);
             o.put("launch", a.launchResult);
             o.put("launchCount", a.launchAttempts);
             o.put("mediaButton", a.mediaButtonSent);
@@ -248,7 +257,12 @@ public final class ResumeLog {
             sb.append("―――\n");
             sb.append(fmt.format(new Date(o.optLong("t", 0))));
             sb.append("　").append(routeLabel(o.optString("route", ""))).append("\n");
-            sb.append("結果: ").append(o.optString("result", "")).append("\n");
+            sb.append("結果: ").append(o.optString("result", ""));
+            String note = o.optString("note", "");
+            if (!note.isEmpty()) {
+                sb.append(" (").append(note).append(")");
+            }
+            sb.append("\n");
 
             // 保存状態
             if (!o.optBoolean("hasSaved", false)) {
@@ -405,7 +419,13 @@ public final class ResumeLog {
         if (ROUTE_APP_OPEN.equals(route)) return "アプリを開いた時";
         if (ROUTE_WIDGET.equals(route)) return "ウィジェットのボタン";
         if (ROUTE_SCREEN_ON.equals(route)) return "画面がついた時";
+        if (ROUTE_PLAY_BUTTON.equals(route)) return "再生ボタン";
         return route;
+    }
+
+    /** 経路の表示名を返す (LaunchPlayHelper の見送り記録で使う、v0.5.4)。 */
+    public static String labelOf(String route) {
+        return routeLabel(route == null ? "" : route);
     }
 
     private static String launchLabel(String launch) {

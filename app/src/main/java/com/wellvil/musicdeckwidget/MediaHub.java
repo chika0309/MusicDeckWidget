@@ -423,7 +423,12 @@ public final class MediaHub {
             if (ctx != null) {
                 String def = MusicSettings.getDefaultPkg(ctx);
                 if (!def.isEmpty()) {
-                    LaunchPlayHelper.startSequence(ctx, def, false);
+                    // v0.5.4: このシーケンスにも再開ログの記録を付ける。
+                    // v0.5.3 までは無記録で、同時実行ガードを保持して
+                    // いるのがこの処理でも、ログからは追えなかった。
+                    LaunchPlayHelper.startSequence(ctx, def, false, null,
+                            LaunchPlayHelper.POLL_TIMEOUT_MS,
+                            ResumeLog.beginAttempt(ctx, ResumeLog.ROUTE_PLAY_BUTTON));
                 }
             }
             return;
