@@ -57,7 +57,12 @@ public final class UpdateChecker {
     }
 
     public static boolean hasUpdate(Context ctx) {
-        return prefs(ctx).getBoolean("update_available", false);
+        // 保存済みの最新版と、現在の自分の版をその場で比べ直す。
+        // アプリを更新した直後は両者が一致するので、古い「更新あり」を
+        // 引きずって金色のままになることがない (全Deck共通の直し)。
+        String latest = prefs(ctx).getString("latest_version", "");
+        if (latest == null || latest.isEmpty()) return false;
+        return compareVersions(latest, currentVersion(ctx)) > 0;
     }
 
     public static String latestVersion(Context ctx) {
