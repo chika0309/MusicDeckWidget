@@ -126,27 +126,34 @@ public class MediaListenerService extends NotificationListenerService {
 
     /**
      * 「画面がついた時」の再開 (v0.5.3)。
-     * 次のすべてを満たす時だけ、起動時再開をやり直す:
-     * - 起動時の自動再開が ON
-     * - 今回の起動が「画面なしで始まった起動」として記録されている
-     *   (通常の始動では画面が最初からついているので発動しない)
-     * - アプリを開いた時の再開マーカーがまだ残っている (= 再開がまだ済んでいない)
-     * - 今回の起動で画面オン再開をまだ実行していない (1起動1回)
+     * 今回の起動が「画面なしで始まった起動」として記録されている
+     * 場合に限り (通常の始動では画面が最初からついているので発動
+     * しない)、画面がついた時点で起動時再開を1回だけやり直す。
      * 再開候補の判定は通常の経路と同じ resumeCandidatePkg を使う。
      * 他の対象アプリが既に再生を始めていたら邪魔をしない。
-     * 結果は再開ログに「画面がついた時」として残るので、この端末で
-     * 画面の起動を検知できたかどうかもログで切り分けられる。
+     *
+     * v0.5.9: 評価は1起動1回で、結果 (開始したか、どの条件で
+     * 止まったか) を必ず再開ログに残す。v0.5.8 までは再開マーカー
+     * の残存を条件に含め、満たさない場合は無言で止まっていたため、
+     * リモート始動の実機 (2027-01-02) で「画面がついた時」の記録が
+     * 1件も残らず、発動しなかった理由を切り分けられなかった。
+     * 接続時の試行が失敗済みでも、候補があればここで1回試す。
      */
     private void maybeScreenOnResume() {
         Context app = getApplicationContext();
-        if (!MusicSettings.isBootResumeEnabled(app)) return;
         if (!MusicSettings.isHeadlessBoot(app)) return;
-        if (!MusicSettings.hasOpenResumePending(app)) return;
         if (!MusicSettings.tryConsumeScreenResume(app)) return;
+        if (!MusicSettings.isBootResumeEnabled(app)) {
+            ResumeLog.recordSkip(app, ResumeLog.ROUTE_SCREEN_ON, "",
+                    "起動時の自動再開がオフだった");
+            return;
+        }
         String candidate = MusicSettings.resumeCandidatePkg(app);
         if (candidate == null) {
             ResumeLog.recordSkip(app, ResumeLog.ROUTE_SCREEN_ON, "",
-                    "再開候補がなかった");
+                    MusicSettings.hasOpenResumePending(app)
+                            ? "再開候補がなかった"
+                            : "再開候補がなく、再開マーカーも残っていなかった");
             return;
         }
         MediaHub.attach(app);

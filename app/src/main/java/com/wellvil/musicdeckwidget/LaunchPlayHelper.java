@@ -197,7 +197,9 @@ public final class LaunchPlayHelper {
                     // v0.5.4: 起動系の見送りは、実行中の処理が終わった
                     // 時点で1回だけやり直せるよう予約しておく。
                     if (isAutoRoute(attempt.route)) {
-                        MusicSettings.markGuardRetry(ctx, attempt.route);
+                        // v0.5.9: 再開先も一緒に予約する (やり直し時に
+                        // 候補を再判定すると、状態の上書きで消えるため)
+                        MusicSettings.markGuardRetry(ctx, attempt.route, targetPkg);
                     }
                     ResumeLog.save(ctx, attempt);
                 }
@@ -246,29 +248,58 @@ public final class LaunchPlayHelper {
     /**
      * 競合で見送られた起動系試行のやり直し (v0.5.4)。
      * 予約 (MusicSettings の guard retry) が今回の起動のものとして
-     * 残っていて、再開マーカーもまだ有効で、候補があり、他の音楽も
-     * 候補自身も再生していない場合に限り、見送られた経路の名前で
-     * 試行を1回だけ開始する。予約は消費式なので、やり直した試行が
-     * 再び見送られても連鎖しない。
+     * 残っていて、候補があり、他の音楽も候補自身も再生していない
+     * 場合に限り、見送られた経路の名前で試行を1回だけ開始する。
+     * 予約は消費式なので、やり直した試行が再び見送られても連鎖しない。
+     *
+     * v0.5.9: 再開先は予約時点のもの (見送られた試行の再開先) を
+     * そのまま使う。v0.5.8 までは終了時点で候補を再判定し、再開
+     * マーカーの残存も条件にしていたため、試行中に保存状態が
+     * 上書きされると候補が消え、やり直しが無言で止まっていた
+     * (2027-01-02 の実機ログで判明)。あわせて、条件を満たさず
+     * やり直さなかった場合も理由を再開ログに残すようにした。
      */
     private static void maybeStartGuardRetry(Context app) {
         try {
             String route = MusicSettings.consumeGuardRetry(app);
             if (route == null) return;
-            if (!MusicSettings.isBootResumeEnabled(app)) return;
-            if (!MusicSettings.hasOpenResumePending(app)) return;
-            String candidate = MusicSettings.resumeCandidatePkg(app);
-            if (candidate == null || candidate.isEmpty()) return;
-            MediaHub.attach(app);
-            MediaController cc = MediaHub.controllerForPackage(app, candidate);
-            if (cc != null && stateOf(cc) == PlaybackState.STATE_PLAYING) return;
-            if (MediaHub.anyTargetSessionPlaying(app, candidate)) return;
-            String target = candidate;
-            if (!MusicSettings.isTargetPkg(app, target)
-                    || !isLaunchable(app, target)) {
-                target = MusicSettings.getDefaultPkg(app);
+            String storedTarget = MusicSettings.consumeGuardRetryTarget(app);
+            if (!MusicSettings.isBootResumeEnabled(app)) {
+                ResumeLog.recordSkip(app, route, storedTarget,
+                        "やり直し条件を満たさなかった (起動時の自動再開がオフ)");
+                return;
             }
-            if (target == null || target.isEmpty()) return;
+            String target = storedTarget;
+            if (target == null || target.isEmpty()
+                    || !MusicSettings.isTargetPkg(app, target)
+                    || !isLaunchable(app, target)) {
+                // 予約時点の再開先が使えない場合だけ、候補から選び直す
+                String candidate = MusicSettings.resumeCandidatePkg(app);
+                if (candidate != null && !candidate.isEmpty()
+                        && MusicSettings.isTargetPkg(app, candidate)
+                        && isLaunchable(app, candidate)) {
+                    target = candidate;
+                } else {
+                    target = MusicSettings.getDefaultPkg(app);
+                }
+            }
+            if (target == null || target.isEmpty()) {
+                ResumeLog.recordSkip(app, route, "",
+                        "やり直し条件を満たさなかった (再開先のアプリが決まらなかった)");
+                return;
+            }
+            MediaHub.attach(app);
+            MediaController cc = MediaHub.controllerForPackage(app, target);
+            if (cc != null && stateOf(cc) == PlaybackState.STATE_PLAYING) {
+                ResumeLog.recordSkip(app, route, target,
+                        "やり直し条件を満たさなかった (既に再生が始まっていた)");
+                return;
+            }
+            if (MediaHub.anyTargetSessionPlaying(app, target)) {
+                ResumeLog.recordSkip(app, route, target,
+                        "やり直し条件を満たさなかった (他の音楽が再生を始めていた)");
+                return;
+            }
             ResumeLog.Attempt retry = ResumeLog.beginAttempt(app, route);
             retry.note = "競合で見送られた試行のやり直し";
             startSequence(app, target, true, null, CONFIRM_TIMEOUT_MS, retry);

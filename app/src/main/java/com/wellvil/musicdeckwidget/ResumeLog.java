@@ -89,6 +89,10 @@ public final class ResumeLog {
         // 次回失敗時に、どの信号が存在したかが写真で分かるようにするためのもの。
         public final int bootSeq;
         public final int bootCountRaw;
+        // 今回の起動が「画面なしで始まった起動」として記録されているか
+        // (v0.5.9)。「画面がついた時」再開が発動しない時、それが
+        // 記録自体が無いためかがログだけで切り分けられるようにする。
+        public final boolean headlessBoot;
         public final long aliveGapSec;
         public final boolean hasNoisy;
         public final long noisyGapSec;
@@ -144,6 +148,7 @@ public final class ResumeLog {
                     ? (startedAtMs - prevAt) / 1000 : -1;
             this.bootSeq = MusicSettings.getBootSeq(ctx);
             this.bootCountRaw = MusicSettings.currentBootCount(ctx);
+            this.headlessBoot = MusicSettings.isHeadlessBoot(ctx);
             // v0.5.1: スナップショットがある場合は、前セッションで凍結された
             // 証拠 (生存確認・出力ロスト・画面オン) を診断に出す。ライブ値を
             // 出すと起動直後のハートビートで上書きされた新しい起動の時刻が
@@ -193,6 +198,7 @@ public final class ResumeLog {
             o.put("prevAgeSec", a.prevAgeSec);
             o.put("bootSeq", a.bootSeq);
             o.put("bootCountRaw", a.bootCountRaw);
+            o.put("headless", a.headlessBoot);
             o.put("aliveGapSec", a.aliveGapSec);
             o.put("hasNoisy", a.hasNoisy);
             o.put("noisyGapSec", a.noisyGapSec);
@@ -308,6 +314,10 @@ public final class ResumeLog {
             if (o.has("bootSeq")) {
                 sb.append("診断: 起動番号 ").append(o.optInt("bootSeq", 0));
                 sb.append("、BOOT_COUNT ").append(o.optInt("bootCountRaw", -1));
+                if (o.has("headless")) {
+                    sb.append("、画面なし起動: ")
+                            .append(o.optBoolean("headless", false) ? "はい" : "いいえ");
+                }
                 long gap = o.optLong("aliveGapSec", -1);
                 if (gap >= 0) {
                     sb.append("、最終保存と生存確認の差 ").append(formatGap(gap));

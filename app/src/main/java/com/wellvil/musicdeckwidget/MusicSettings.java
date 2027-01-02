@@ -92,6 +92,7 @@ public final class MusicSettings {
     // 1回だけ再試行するために、見送られた経路を boot_seq と一緒に残す。
     private static final String KEY_GUARD_RETRY_SEQ = "guard_retry_seq";
     private static final String KEY_GUARD_RETRY_ROUTE = "guard_retry_route";
+    private static final String KEY_GUARD_RETRY_TARGET = "guard_retry_target";
 
     /** 起動時再開を認める保存状態の鮮度 (12時間)。 */
     public static final long LAST_STATE_FRESH_MS = 12L * 60 * 60 * 1000;
@@ -470,6 +471,16 @@ public final class MusicSettings {
      * 失われた。実行中の処理が終わった時点で1回だけやり直すための予約。
      */
     public static void markGuardRetry(Context ctx, String route) {
+        markGuardRetry(ctx, route, "");
+    }
+
+    /**
+     * やり直し予約に、見送られた試行の再開先も一緒に残す (v0.5.9)。
+     * v0.5.8 までは経路だけを残し、やり直し時に候補を再判定していた
+     * ため、試行中に保存状態が上書きされると候補が消えて、やり直しが
+     * 無言で止まることがあった (2027-01-02 の実機ログで判明)。
+     */
+    public static void markGuardRetry(Context ctx, String route, String targetPkg) {
         if (route == null || route.isEmpty()) return;
         SharedPreferences p = prefs(ctx);
         int seq = p.getInt(KEY_BOOT_SEQ, 0);
@@ -477,6 +488,7 @@ public final class MusicSettings {
         if (p.getInt(KEY_GUARD_RETRY_SEQ, -1) == seq) return;
         p.edit().putInt(KEY_GUARD_RETRY_SEQ, seq)
                 .putString(KEY_GUARD_RETRY_ROUTE, route)
+                .putString(KEY_GUARD_RETRY_TARGET, targetPkg == null ? "" : targetPkg)
                 .commit();
     }
 
@@ -494,6 +506,18 @@ public final class MusicSettings {
                 .remove(KEY_GUARD_RETRY_ROUTE)
                 .commit();
         return route == null || route.isEmpty() ? null : route;
+    }
+
+    /**
+     * 予約と一緒に残した再開先を取り出す (v0.5.9)。
+     * {@link #consumeGuardRetry} の直後に呼ぶ前提で、こちらも消費式。
+     * 予約が無い・古い形式 (再開先なし) の場合は空文字を返す。
+     */
+    public static String consumeGuardRetryTarget(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        String target = p.getString(KEY_GUARD_RETRY_TARGET, "");
+        p.edit().remove(KEY_GUARD_RETRY_TARGET).commit();
+        return target == null ? "" : target;
     }
 
     // ---- 音声出力先ロストの記録 (v0.4.6) ----
