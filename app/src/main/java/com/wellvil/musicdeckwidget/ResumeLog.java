@@ -2,6 +2,7 @@ package com.wellvil.musicdeckwidget;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -409,6 +410,26 @@ public final class ResumeLog {
             }
             sb.append("\n");
         }
+        return sb.toString();
+    }
+
+    /**
+     * 記録をすべてファイル出力用のテキストにする (v0.5.8)。
+     * 写真では最新側が切れて全文を確認できないため、端末の外へ持ち出せるようにする。
+     * 先頭に出力時点の情報 (アプリ版・出力日時・端末) を付ける。出力日時は
+     * 「いま」の時計なので、起動直後の時計ずれの影響を受けない。
+     */
+    public static String formatForExport(Context ctx) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("MusicDeck 再開ログ\n");
+        sb.append("アプリのバージョン: ").append(UpdateChecker.currentVersion(ctx)).append("\n");
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.JAPAN);
+        sb.append("出力日時: ").append(fmt.format(new Date())).append("\n");
+        sb.append("端末: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n");
+        sb.append("Android: ").append(Build.VERSION.RELEASE)
+                .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        sb.append("\n");
+        sb.append(formatForDisplay(ctx));
         return sb.toString();
     }
 

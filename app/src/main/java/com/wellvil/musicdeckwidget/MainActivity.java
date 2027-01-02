@@ -21,6 +21,12 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
 /**
  * MusicDeck Widgetのアプリ画面。
  * 大きなジャケットと曲情報、シークバー、操作ボタン、通知アクセスの案内を表示する。
@@ -29,6 +35,9 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
 
     /** 「タップで音楽を再開」通知から起動されたことを示す extra。 */
     public static final String EXTRA_AUTO_RESUME = "extra_auto_resume";
+
+    /** 再開ログのファイル保存 (保存先選択) のリクエストコード (v0.5.8)。 */
+    private static final int REQ_EXPORT_RESUME_LOG = 1007;
 
     private TextView tvPermStatus;
     private Button btnPerm;
@@ -118,6 +127,7 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
             ResumeLog.clear(this);
             refreshResumeLog();
         });
+        findViewById(R.id.btn_export_resume_log).setOnClickListener(v -> exportResumeLog());
         tvVersion = findViewById(R.id.tv_version);
         setupVersionLabel();
         setupUpdateUi();
@@ -598,6 +608,46 @@ public class MainActivity extends Activity implements MediaHub.UiListener, Lyric
                 ? "保険通知（タップで音楽を再開）の許可: 許可済み"
                 : "保険通知（タップで音楽を再開）の許可: 未許可（再開に失敗しても通知は出ません）");
         tvResumeLog.setText(ResumeLog.formatForDisplay(this));
+    }
+
+    /** 再開ログをテキストファイルに保存する (v0.5.8)。保存先は利用者が選ぶ。 */
+    private void exportResumeLog() {
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.JAPAN).format(new Date());
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "MusicDeck_resume_log_" + stamp + ".txt");
+        try {
+            startActivityForResult(intent, REQ_EXPORT_RESUME_LOG);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "保存先を選ぶ画面を開けませんでした", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_EXPORT_RESUME_LOG || resultCode != RESULT_OK
+                || data == null || data.getData() == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        String text = ResumeLog.formatForExport(this);
+        new Thread(() -> {
+            boolean ok = false;
+            try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out != null) {
+                    out.write(text.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    ok = true;
+                }
+            } catch (Exception ignored) {
+            }
+            boolean done = ok;
+            runOnUiThread(() -> Toast.makeText(this,
+                    done ? "再開ログを保存しました" : "再開ログの保存に失敗しました",
+                    Toast.LENGTH_LONG).show());
+        }).start();
     }
 
     // ---- 歌詞表示 (v0.3.0) ----

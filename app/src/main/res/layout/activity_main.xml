@@ -391,12 +391,25 @@
                 android:textColor="#E4D9F5"
                 android:textSize="11sp" />
 
-            <Button
-                android:id="@+id/btn_clear_resume_log"
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="ログを削除" />
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btn_export_resume_log"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="ログをファイルに保存" />
+
+                <Button
+                    android:id="@+id/btn_clear_resume_log"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="8dp"
+                    android:text="ログを削除" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- ジャケット -->
